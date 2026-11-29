@@ -50,13 +50,25 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   String? loadedListId;
   String? selectedSubtaskAssignee;
 
+  // برای پیشنهاد خودکار @منشن در چت
+  String? _mentionQuery;
+
   String get currentUid => supabase.auth.currentUser!.id;
   String get currentUserName =>
       (widget.profilesMap[currentUid]?['full_name'] as String?) ??
       (supabase.auth.currentUser?.email ?? 'کاربر');
+  bool get isSuperAdmin =>
+      widget.profilesMap[currentUid]?['is_super_admin'] == true;
+
+  @override
+  void initState() {
+    super.initState();
+    commentCtrl.addListener(_onCommentTextChanged);
+  }
 
   @override
   void dispose() {
+    commentCtrl.removeListener(_onCommentTextChanged);
     subtaskCtrl.dispose();
     commentCtrl.dispose();
     noteUpdateCtrl.dispose();
@@ -64,13 +76,61 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     super.dispose();
   }
 
-  Future<void> _fetchMembersForTask(String listId) async {
-    if (loadedListId == listId) return;
+  void _onCommentTextChanged() {
+    final text = commentCtrl.text;
+    final sel = commentCtrl.selection;
+    final cursor = sel.baseOffset >= 0 ? sel.baseOffset : text.length;
+    final beforeCursor = text.substring(0, cursor.clamp(0, text.length));
+    final match = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(beforeCursor);
+    final newQuery = match?.group(1);
+    if (newQuery != _mentionQuery) {
+      setState(() => _mentionQuery = newQuery);
+    }
+  }
+
+  void _insertMention(String handle) {
+    final text = commentCtrl.text;
+    final sel = commentCtrl.selection;
+    final cursor = sel.baseOffset >= 0 ? sel.baseOffset : text.length;
+    final beforeCursor = text.substring(0, cursor.clamp(0, text.length));
+    final afterCursor = text.substring(cursor.clamp(0, text.length));
+    final replaced = beforeCursor.replaceFirst(
+      RegExp(r'@([^\s@]*)$'),
+      '@$handle ',
+    );
+    commentCtrl.value = TextEditingValue(
+      text: replaced + afterCursor,
+      selection: TextSelection.collapsed(offset: replaced.length),
+    );
+    setState(() => _mentionQuery = null);
+  }
+
+  List<JsonRow> _getMentionCandidates() {
+    if (_mentionQuery == null) return [];
+    final q = _mentionQuery!.toLowerCase();
+    final source = listMembers.isNotEmpty
+        ? listMembers
+            .map((m) => m['profiles'] as JsonRow?)
+            .whereType<JsonRow>()
+            .toList()
+        : widget.profilesMap.values.toList();
+
+    return source.where((p) {
+      final uname = (p['username'] ?? '').toString().toLowerCase();
+      final fname = (p['full_name'] ?? '').toString().toLowerCase();
+      final email = (p['email'] ?? '').toString().toLowerCase();
+      if (q.isEmpty) return true;
+      return uname.contains(q) || fname.contains(q) || email.contains(q);
+    }).take(6).toList();
+  }
+
+  Future<void> _fetchMembersForTask(String? listId) async {
+    if (listId == null || loadedListId == listId) return;
     loadedListId = listId;
     try {
       final data = await supabase
           .from('list_members')
-          .select('user_id, role, profiles(id, full_name, email)')
+          .select('user_id, role, profiles(id, full_name, email, username)')
           .eq('list_id', listId);
       if (mounted) {
         setState(() {
@@ -78,6 +138,42 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _editTaskTitleDialog(JsonRow task) async {
+    if (!widget.canEdit || task['is_completed'] == true) return;
+    final ctrl = TextEditingController(text: (task['title'] ?? '').toString());
+    final newTitle = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('ویرایش عنوان کار', 'Edit Task Title')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('انصراف', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(tr('ذخیره', 'Save')),
+          ),
+        ],
+      ),
+    );
+    if (newTitle != null &&
+        newTitle.isNotEmpty &&
+        newTitle != task['title']) {
+      await supabase
+          .from('tasks')
+          .update({'title': newTitle}).eq('id', task['id']);
+      await logActivity(widget.taskId, currentUserName,
+          'عنوان کار را از «${task['title']}» به «$newTitle» تغییر داد');
+    }
   }
 
   Future<void> _toggleTaskCompleted(JsonRow task, bool newVal) async {
@@ -91,8 +187,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           title: Text(tr('بازگشایی مجدد کار', 'Reopen Task')),
           content: Text(
             tr(
-              'آیا می‌خواهید تیک این کار را بردارید؟ تمام یادداشت‌ها، زیروظایف و کامنت‌های قبلی غیرقابل تغییر باقی می‌مانند و فقط می‌توانید موارد جدید با تاریخ جدید ثبت کنید.',
-              'Reopen this task? Previous notes, subtasks, and comments remain locked; you can only add new updates.',
+              'با برداشتن تیک، امکان ویرایش مجدد این کار و زیروظایف آن فعال می‌شود و زمان بازگشایی و تمام تغییرات بعدی به‌صورت دقیق در سابقه ثبت خواهد شد. ادامه می‌دهید؟',
+              'Reopen this task? Editing will be re-enabled and all subsequent changes will be logged.',
             ),
           ),
           actions: [
@@ -113,7 +209,19 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         'is_completed': false,
         'reopened_at': nowIso,
       }).eq('id', task['id']);
-      await logActivity(widget.taskId, currentUserName, 'کار را دوباره باز کرد');
+      // باز کردن قفل موارد قبلی برای امکان ویرایش مجدد
+      await supabase
+          .from('subtasks')
+          .update({'is_locked': false}).eq('task_id', widget.taskId);
+      await supabase
+          .from('comments')
+          .update({'is_locked': false}).eq('task_id', widget.taskId);
+      await supabase
+          .from('note_history')
+          .update({'is_locked': false}).eq('task_id', widget.taskId);
+
+      await logActivity(
+          widget.taskId, currentUserName, 'تیک کار را برداشت (بازگشایی مجدد)');
       return;
     }
 
@@ -124,16 +232,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       'completed_by': currentUid,
       'completed_by_name': currentUserName,
     }).eq('id', task['id']);
-
-    await supabase
-        .from('subtasks')
-        .update({'is_locked': true}).eq('task_id', widget.taskId);
-    await supabase
-        .from('comments')
-        .update({'is_locked': true}).eq('task_id', widget.taskId);
-    await supabase
-        .from('note_history')
-        .update({'is_locked': true}).eq('task_id', widget.taskId);
 
     await logActivity(widget.taskId, currentUserName, 'کار را تیک زد (انجام شد)');
 
@@ -155,7 +253,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         'priority': task['priority'] ?? 'normal',
         'tags': task['tags'] ?? [],
         'recurrence': rec,
-        'due_date': nextDate.toIso8601String(),
+        'due_date':
+            DateTime.utc(nextDate.year, nextDate.month, nextDate.day, 12)
+                .toIso8601String(),
         'assigned_to': task['assigned_to'],
         'created_by': currentUid,
         'created_by_name': currentUserName,
@@ -280,6 +380,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       await supabase
           .from('tasks')
           .update({'tags': currentTags}).eq('id', task['id']);
+      await logActivity(widget.taskId, currentUserName, 'برچسب #$clean اضافه کرد');
     }
     tagCtrl.clear();
   }
@@ -290,6 +391,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     await supabase
         .from('tasks')
         .update({'tags': currentTags}).eq('id', task['id']);
+    await logActivity(widget.taskId, currentUserName, 'برچسب #$tag را حذف کرد');
   }
 
   Future<void> _uploadAttachment() async {
@@ -382,6 +484,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           .from('task_attachments')
           .delete()
           .eq('id', attachment['id']);
+      await logActivity(widget.taskId, currentUserName,
+          'فایل «${attachment['file_name']}» را حذف کرد');
       await widget.onStorageChanged?.call();
       _showMsg(tr('فایل حذف شد.', 'File deleted.'));
     } catch (e) {
@@ -393,27 +497,129 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     final text = subtaskCtrl.text.trim();
     if (text.isEmpty) return;
     subtaskCtrl.clear();
+    final assignee = selectedSubtaskAssignee;
+    setState(() => selectedSubtaskAssignee = null);
+
     await supabase.from('subtasks').insert({
       'task_id': widget.taskId,
       'title': text,
-      'assigned_to': selectedSubtaskAssignee,
+      'assigned_to': assignee,
     });
-    if (selectedSubtaskAssignee != null) {
+    await logActivity(widget.taskId, currentUserName, 'زیروظیفه «$text» اضافه کرد');
+
+    if (assignee != null) {
       await sendAppNotification(
-        targetUserId: selectedSubtaskAssignee!,
+        targetUserId: assignee,
         title: tr('زیروظیفه جدید به شما واگذار شد', 'New subtask assigned'),
-        body: '${task['title']} -> $text',
+        body: '${task['title']} ← $text',
         taskId: widget.taskId,
         listId: task['list_id'] as String?,
       );
     }
-    setState(() => selectedSubtaskAssignee = null);
+  }
+
+  Future<void> _editSubtaskDialog(JsonRow task, JsonRow sub) async {
+    final editCtrl = TextEditingController(text: (sub['title'] ?? '').toString());
+    String? newAssignee = sub['assigned_to'] as String?;
+    final oldTitle = (sub['title'] ?? '').toString();
+    final oldAssignee = sub['assigned_to'] as String?;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(tr('ویرایش زیروظیفه', 'Edit Subtask')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: editCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: tr('متن زیروظیفه', 'Subtask title'),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String?>(
+                value: listMembers.any((m) => m['user_id'] == newAssignee)
+                    ? newAssignee
+                    : null,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: tr('مسئول زیروظیفه', 'Subtask Assignee'),
+                  border: const OutlineInputBorder(),
+                ),
+                items: [
+                  DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text(tr('بدون مسئول', 'Unassigned')),
+                  ),
+                  ...listMembers.map((m) {
+                    final p = m['profiles'] as JsonRow?;
+                    return DropdownMenuItem<String?>(
+                      value: m['user_id'] as String,
+                      child: Text(
+                        (p?['full_name'] ?? p?['email'] ?? 'عضو').toString(),
+                      ),
+                    );
+                  }),
+                ],
+                onChanged: (v) => setD(() => newAssignee = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('انصراف', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('ذخیره', 'Save')),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (ok != true) return;
+    final newTitle = editCtrl.text.trim();
+    if (newTitle.isEmpty) return;
+
+    await supabase.from('subtasks').update({
+      'title': newTitle,
+      'assigned_to': newAssignee,
+    }).eq('id', sub['id']);
+
+    if (newTitle != oldTitle) {
+      await logActivity(widget.taskId, currentUserName,
+          'زیروظیفه «$oldTitle» را به «$newTitle» ویرایش کرد');
+    }
+    if (newAssignee != oldAssignee) {
+      final targetName = newAssignee != null
+          ? (widget.profilesMap[newAssignee]?['full_name'] ?? '')
+          : 'بدون مسئول';
+      await logActivity(widget.taskId, currentUserName,
+          'مسئول زیروظیفه «$newTitle» را به $targetName تغییر داد');
+      if (newAssignee != null) {
+        await sendAppNotification(
+          targetUserId: newAssignee,
+          title: tr('زیروظیفه به شما واگذار شد', 'Subtask assigned to you'),
+          body: '${task['title']} ← $newTitle',
+          taskId: widget.taskId,
+          listId: task['list_id'] as String?,
+        );
+      }
+    }
   }
 
   Future<void> _addComment(JsonRow task) async {
     final text = commentCtrl.text.trim();
     if (text.isEmpty) return;
     commentCtrl.clear();
+    setState(() => _mentionQuery = null);
+
     await supabase.from('comments').insert({
       'task_id': widget.taskId,
       'user_id': currentUid,
@@ -421,14 +627,22 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       'content': text,
     });
 
+    final notifiedIds = <String>{currentUid};
+
+    // ۱. اعلان منشن‌ها
     for (final m in listMembers) {
       final prof = m['profiles'] as JsonRow?;
       final uid = m['user_id'] as String?;
-      if (prof == null || uid == null) continue;
+      if (prof == null || uid == null || notifiedIds.contains(uid)) continue;
+      final uname = (prof['username'] ?? '').toString();
       final fname = (prof['full_name'] ?? '').toString();
       final emailPrefix = (prof['email'] ?? '').toString().split('@').first;
-      if ((fname.isNotEmpty && text.contains('@$fname')) ||
-          (emailPrefix.isNotEmpty && text.contains('@$emailPrefix'))) {
+      final isMentioned =
+          (uname.isNotEmpty && text.toLowerCase().contains('@${uname.toLowerCase()}')) ||
+          (fname.isNotEmpty && text.contains('@$fname')) ||
+          (emailPrefix.isNotEmpty && text.contains('@$emailPrefix'));
+      if (isMentioned) {
+        notifiedIds.add(uid);
         await sendAppNotification(
           targetUserId: uid,
           title: '$currentUserName ${tr('شما را منشن کرد', 'mentioned you')}',
@@ -437,6 +651,20 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           listId: task['list_id'] as String?,
         );
       }
+    }
+
+    // ۲. اعلان پیام جدید به سایر اعضای لیست
+    for (final m in listMembers) {
+      final uid = m['user_id'] as String?;
+      if (uid == null || notifiedIds.contains(uid)) continue;
+      notifiedIds.add(uid);
+      await sendAppNotification(
+        targetUserId: uid,
+        title: '${tr('پیام جدید از', 'New message from')} $currentUserName',
+        body: '${task['title']}: $text',
+        taskId: widget.taskId,
+        listId: task['list_id'] as String?,
+      );
     }
   }
 
@@ -450,12 +678,14 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       children: [
         Icon(icon, size: 16, color: cs.primary),
         const SizedBox(width: 6),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.bold,
-            color: cs.onSurface,
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.bold,
+              color: cs.onSurface,
+            ),
           ),
         ),
       ],
@@ -464,7 +694,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
 
   Widget _buildClickableText(String text, {TextStyle? style}) {
     final regex = RegExp(
-      r'((https?:\/\/|www\.)[^\s]+|(\+98|0)?9\d{9})',
+      r'((https?:\/\/|www\.)[^\s]+|(\+98|0)?9\d{9}|@[^\s@]+)',
       caseSensitive: false,
     );
     final spans = <InlineSpan>[];
@@ -475,25 +705,37 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         spans.add(TextSpan(text: text.substring(lastEnd, match.start)));
       }
       final token = match.group(0)!;
-      final isPhone = RegExp(r'^(\+98|0)?9\d{9}$').hasMatch(token);
-      spans.add(
-        TextSpan(
-          text: token,
-          style: const TextStyle(
-            color: Colors.blue,
-            decoration: TextDecoration.underline,
+      if (token.startsWith('@')) {
+        spans.add(
+          TextSpan(
+            text: token,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.bold,
+            ),
           ),
-          recognizer: TapGestureRecognizer()
-            ..onTap = () async {
-              final uri = isPhone
-                  ? Uri.parse('tel:$token')
-                  : Uri.parse(
-                      token.startsWith('http') ? token : 'https://$token',
-                    );
-              await launchUrl(uri, mode: LaunchMode.externalApplication);
-            },
-        ),
-      );
+        );
+      } else {
+        final isPhone = RegExp(r'^(\+98|0)?9\d{9}$').hasMatch(token);
+        spans.add(
+          TextSpan(
+            text: token,
+            style: const TextStyle(
+              color: Colors.blue,
+              decoration: TextDecoration.underline,
+            ),
+            recognizer: TapGestureRecognizer()
+              ..onTap = () async {
+                final uri = isPhone
+                    ? Uri.parse('tel:$token')
+                    : Uri.parse(
+                        token.startsWith('http') ? token : 'https://$token',
+                      );
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              },
+          ),
+        );
+      }
       lastEnd = match.end;
     }
     if (lastEnd < text.length) {
@@ -546,7 +788,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
               child: Text(tr('این کار حذف شده است.', 'Task deleted.')));
         }
         final task = snapshot.data!.first;
-        _fetchMembersForTask(task['list_id'] as String);
+        _fetchMembersForTask(task['list_id'] as String?);
 
         final isDone = task['is_completed'] == true;
         final isEditable = widget.canEdit && !isDone;
@@ -565,6 +807,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           ...defaultTagSuggestions,
           ...widget.existingTags,
         }.where((t) => !currentTags.contains(t)).toList();
+
+        final mentionCandidates = _getMentionCandidates();
 
         return Column(
           children: [
@@ -603,14 +847,14 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 color: Colors.green.withAlpha(30),
                 child: Row(
                   children: [
-                    const Icon(Icons.lock_outline,
+                    const Icon(Icons.check_circle_outline,
                         size: 16, color: Colors.green),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         tr(
-                          'این کار تیک خورده و قفل شده است (${task['completed_by_name'] ?? ''} - ${formatAppDate(task['completed_at'] as String?, withTime: true)}).',
-                          'Completed and locked.',
+                          'تیک خورده توسط ${task['completed_by_name'] ?? ''} (${formatAppDate(task['completed_at'] as String?, withTime: true)}). برای ویرایش کافی است تیک را بردارید.',
+                          'Completed. Untick to reopen and edit.',
                         ),
                         style:
                             const TextStyle(fontSize: 11, color: Colors.green),
@@ -621,9 +865,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
               ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
                 children: [
+                  // ۱. عنوان اصلی کار
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Checkbox(
                         value: isDone,
@@ -632,26 +878,35 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                             : null,
                       ),
                       Expanded(
-                        child: Text(
-                          task['title'] as String,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            decoration:
-                                isDone ? TextDecoration.lineThrough : null,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            task['title'] as String,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              decoration:
+                                  isDone ? TextDecoration.lineThrough : null,
+                            ),
                           ),
                         ),
                       ),
+                      if (isEditable)
+                        IconButton(
+                          tooltip: tr('ویرایش عنوان', 'Edit title'),
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          onPressed: () => _editTaskTitleDialog(task),
+                        ),
                       if (widget.onClose == null && widget.canEdit)
                         IconButton(
                           icon: const Icon(Icons.delete_outline,
-                              color: Colors.red),
+                              color: Colors.red, size: 20),
                           onPressed: () => _softDeleteTask(task),
                         ),
                     ],
                   ),
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(bottom: 10, right: 12),
                     child: Text(
                       '${tr('ایجاد توسط:', 'Created by:')} $creatorName • ${formatAppDate(task['created_at'] as String?, withTime: true)}',
                       style: TextStyle(
@@ -660,672 +915,811 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                       ),
                     ),
                   ),
-                  const Divider(height: 16),
 
-                  // کادر مشخص و برجسته برای تاریخ سررسید
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: isEditable ? () => _pickDueDate(task) : null,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: dueStr.isNotEmpty
-                            ? cs.primaryContainer.withAlpha(90)
-                            : cs.surfaceContainerHighest.withAlpha(130),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: dueStr.isNotEmpty
-                              ? cs.primary.withAlpha(140)
-                              : cs.outlineVariant,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.calendar_month_rounded,
-                              size: 20, color: cs.primary),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  tr('تاریخ سررسید', 'Due Date'),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.bold,
-                                    color: cs.onSurface,
+                  // ۲. زیروظایف (بلافاصله زیر عنوان اصلی برای دسترسی سریع)
+                  Card(
+                    elevation: 0,
+                    color: cs.surfaceContainerLowest,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: StreamBuilder<List<JsonRow>>(
+                        stream: supabase
+                            .from('subtasks')
+                            .stream(primaryKey: ['id'])
+                            .eq('task_id', widget.taskId)
+                            .order('created_at', ascending: true),
+                        builder: (context, subSnap) {
+                          final subs = subSnap.data ?? [];
+                          final doneCount = subs
+                              .where((s) => s['is_completed'] == true)
+                              .length;
+                          final percent =
+                              subs.isEmpty ? 0.0 : (doneCount / subs.length);
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _sectionHeader(
+                                        tr('زیروظایف (چک‌لیست)', 'Subtasks'),
+                                        Icons.checklist_rounded,
+                                        cs),
                                   ),
-                                ),
-                                Text(
-                                  dueStr.isEmpty
-                                      ? tr('برای انتخاب تاریخ کلیک کنید',
-                                          'Tap to pick a date')
-                                      : dueStr,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: dueStr.isNotEmpty
-                                        ? cs.primary
-                                        : cs.onSurfaceVariant,
-                                    fontWeight: dueStr.isNotEmpty
-                                        ? FontWeight.w600
-                                        : FontWeight.normal,
+                                  if (subs.isNotEmpty)
+                                    Text(
+                                      '${toPersianDigits((percent * 100).round().toString())}٪',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF16A34A),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (subs.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: LinearProgressIndicator(
+                                    value: percent,
+                                    minHeight: 6,
+                                    backgroundColor: cs.surfaceContainerHighest,
+                                    valueColor: const AlwaysStoppedAnimation(
+                                        Color(0xFF16A34A)),
                                   ),
                                 ),
                               ],
-                            ),
-                          ),
-                          if (dueStr.isNotEmpty && isEditable)
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.clear, size: 17),
-                              onPressed: () async {
-                                await supabase.from('tasks').update(
-                                    {'due_date': null}).eq('id', task['id']);
-                              },
-                            ),
-                        ],
+                              const SizedBox(height: 8),
+                              if (isEditable) ...[
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        controller: subtaskCtrl,
+                                        style: const TextStyle(fontSize: 12.5),
+                                        onSubmitted: (_) => _addSubtask(task),
+                                        decoration: InputDecoration(
+                                          hintText: tr('افزودن زیروظیفه...',
+                                              'Add subtask...'),
+                                          hintStyle: hintStyle,
+                                          border: const OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    PopupMenuButton<String?>(
+                                      tooltip: tr('تعیین مسئول زیروظیفه',
+                                          'Assign subtask'),
+                                      icon: Icon(
+                                        Icons.person_add_alt_1_outlined,
+                                        size: 20,
+                                        color: selectedSubtaskAssignee != null
+                                            ? cs.primary
+                                            : cs.onSurfaceVariant,
+                                      ),
+                                      onSelected: (v) => setState(
+                                          () => selectedSubtaskAssignee = v),
+                                      itemBuilder: (_) => [
+                                        PopupMenuItem<String?>(
+                                          value: null,
+                                          child: Text(
+                                              tr('بدون مسئول', 'Unassigned'),
+                                              style: optionStyle),
+                                        ),
+                                        ...listMembers.map((m) {
+                                          final p = m['profiles'] as JsonRow?;
+                                          return PopupMenuItem<String?>(
+                                            value: m['user_id'] as String,
+                                            child: Text(
+                                              (p?['full_name'] ??
+                                                      p?['email'] ??
+                                                      'عضو')
+                                                  .toString(),
+                                              style: optionStyle,
+                                            ),
+                                          );
+                                        }),
+                                      ],
+                                    ),
+                                    IconButton.filled(
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _addSubtask(task),
+                                      icon: const Icon(Icons.add, size: 18),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                              ],
+                              ...subs.map((s) {
+                                final done = s['is_completed'] == true;
+                                final subAssigneeId =
+                                    s['assigned_to'] as String?;
+                                final subAssigneeName = subAssigneeId != null
+                                    ? (widget.profilesMap[subAssigneeId]
+                                            ?['full_name'] ??
+                                        '')
+                                    : '';
+                                final compBy =
+                                    (s['completed_by_name'] ?? '').toString();
+                                final compAt = formatAppDate(
+                                    s['completed_at'] as String?,
+                                    withTime: true);
+
+                                return ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  leading: Checkbox(
+                                    visualDensity: VisualDensity.compact,
+                                    value: done,
+                                    onChanged: !isEditable
+                                        ? null
+                                        : (v) async {
+                                            final checked = v ?? false;
+                                            if (checked) await playTickSound();
+                                            await supabase
+                                                .from('subtasks')
+                                                .update({
+                                              'is_completed': checked,
+                                              'completed_by':
+                                                  checked ? currentUid : null,
+                                              'completed_by_name': checked
+                                                  ? currentUserName
+                                                  : '',
+                                              'completed_at': checked
+                                                  ? DateTime.now()
+                                                      .toUtc()
+                                                      .toIso8601String()
+                                                  : null,
+                                            }).eq('id', s['id']);
+                                            await logActivity(
+                                              widget.taskId,
+                                              currentUserName,
+                                              checked
+                                                  ? 'زیروظیفه «${s['title']}» را تیک زد'
+                                                  : 'تیک زیروظیفه «${s['title']}» را برداشت',
+                                            );
+                                          },
+                                  ),
+                                  title: Text(
+                                    s['title'] as String,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      decoration: done
+                                          ? TextDecoration.lineThrough
+                                          : null,
+                                    ),
+                                  ),
+                                  subtitle: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (subAssigneeName.toString().isNotEmpty)
+                                        Text(
+                                          '${tr('مسئول:', 'Assignee:')} $subAssigneeName',
+                                          style: TextStyle(
+                                              fontSize: 10.5,
+                                              color: cs.primary),
+                                        ),
+                                      if (done && compBy.isNotEmpty)
+                                        Text(
+                                          '${tr('تیک توسط:', 'Checked by:')} $compBy • $compAt',
+                                          style: const TextStyle(
+                                              fontSize: 10,
+                                              color: Colors.green),
+                                        ),
+                                    ],
+                                  ),
+                                  trailing: !isEditable
+                                      ? null
+                                      : Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              tooltip: tr(
+                                                  'ویرایش متن و مسئول',
+                                                  'Edit subtask'),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(
+                                                  Icons.edit_outlined,
+                                                  size: 16),
+                                              onPressed: () =>
+                                                  _editSubtaskDialog(task, s),
+                                            ),
+                                            IconButton(
+                                              tooltip: tr('حذف', 'Delete'),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(Icons.close,
+                                                  size: 16, color: Colors.red),
+                                              onPressed: () async {
+                                                await supabase
+                                                    .from('subtasks')
+                                                    .delete()
+                                                    .eq('id', s['id']);
+                                                await logActivity(
+                                                    widget.taskId,
+                                                    currentUserName,
+                                                    'زیروظیفه «${s['title']}» را حذف کرد');
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                );
+                              }),
+                            ],
+                          );
+                        },
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-
-                  // اولویت و تکرار با فونت داخلی ظریف‌تر و کمرنگ‌تر
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: currentPriority,
-                          style: optionStyle,
-                          decoration: InputDecoration(
-                            labelText: tr('اولویت', 'Priority'),
-                            labelStyle: labelStyle,
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: [
-                            DropdownMenuItem(
-                              value: 'normal',
-                              child: Text(tr('عادی', 'Normal'),
-                                  style: optionStyle),
-                            ),
-                            DropdownMenuItem(
-                              value: 'medium',
-                              child: Text(
-                                tr('متوسط', 'Medium'),
-                                style: optionStyle.copyWith(
-                                    color: Colors.orange.shade700),
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: 'urgent',
-                              child: Text(
-                                tr('فوری', 'Urgent'),
-                                style: optionStyle.copyWith(
-                                    color: Colors.red,
-                                    fontWeight: FontWeight.bold),
-                              ),
-                            ),
-                          ],
-                          onChanged: isEditable
-                              ? (v) async {
-                                  if (v == null) return;
-                                  await supabase.from('tasks').update(
-                                      {'priority': v}).eq('id', task['id']);
-                                  await logActivity(widget.taskId,
-                                      currentUserName, 'اولویت را به $v تغییر داد');
-                                }
-                              : null,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: currentRecurrence,
-                          style: optionStyle,
-                          decoration: InputDecoration(
-                            labelText: tr('تکرار', 'Repeat'),
-                            labelStyle: labelStyle,
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: [
-                            DropdownMenuItem(
-                                value: 'none',
-                                child: Text(tr('بدون تکرار', 'None'),
-                                    style: optionStyle)),
-                            DropdownMenuItem(
-                                value: 'daily',
-                                child: Text(tr('روزانه', 'Daily'),
-                                    style: optionStyle)),
-                            DropdownMenuItem(
-                                value: 'weekly',
-                                child: Text(tr('هفتگی', 'Weekly'),
-                                    style: optionStyle)),
-                            DropdownMenuItem(
-                                value: 'monthly',
-                                child: Text(tr('ماهانه', 'Monthly'),
-                                    style: optionStyle)),
-                          ],
-                          onChanged: isEditable
-                              ? (v) async {
-                                  if (v == null) return;
-                                  await supabase.from('tasks').update(
-                                      {'recurrence': v}).eq('id', task['id']);
-                                }
-                              : null,
-                        ),
-                      ),
-                    ],
                   ),
                   const SizedBox(height: 12),
 
-                  // مسئول اصلی کار
-                  DropdownButtonFormField<String?>(
-                    value: listMembers
-                            .any((m) => m['user_id'] == currentAssignee)
-                        ? currentAssignee
-                        : null,
-                    style: optionStyle,
-                    decoration: InputDecoration(
-                      labelText: tr('مسئول اصلی کار', 'Task Assignee'),
-                      labelStyle: labelStyle,
-                      prefixIcon: const Icon(Icons.person_outline, size: 18),
-                      border: const OutlineInputBorder(),
-                      isDense: true,
+                  // ۳. یادداشت‌ها
+                  Card(
+                    elevation: 0,
+                    color: cs.surfaceContainerLowest,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
                     ),
-                    items: [
-                      DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text(tr('تعیین نشده', 'Unassigned'),
-                            style: optionStyle),
-                      ),
-                      ...listMembers.map((m) {
-                        final prof = m['profiles'] as JsonRow?;
-                        return DropdownMenuItem<String?>(
-                          value: m['user_id'] as String,
-                          child: Text(
-                            (prof?['full_name'] ?? prof?['email'] ?? 'عضو')
-                                .toString(),
-                            style: optionStyle,
-                          ),
-                        );
-                      }),
-                    ],
-                    onChanged: isEditable
-                        ? (val) async {
-                            await supabase.from('tasks').update(
-                                {'assigned_to': val}).eq('id', task['id']);
-                            final targetName = val != null
-                                ? (widget.profilesMap[val]?['full_name'] ?? '')
-                                : 'تعیین نشده';
-                            await logActivity(widget.taskId, currentUserName,
-                                'مسئول کار را به $targetName تغییر داد');
-                            if (val != null) {
-                              await sendAppNotification(
-                                targetUserId: val,
-                                title: tr('کار جدید به شما واگذار شد',
-                                    'Task assigned to you'),
-                                body: task['title'] as String,
-                                taskId: widget.taskId,
-                                listId: task['list_id'] as String?,
-                              );
-                            }
-                          }
-                        : null,
-                  ),
-                  const SizedBox(height: 16),
-
-                  // برچسب‌ها
-                  _sectionHeader(
-                      tr('برچسب‌ها (تگ‌ها)', 'Tags'), Icons.tag_rounded, cs),
-                  const SizedBox(height: 6),
-                  if (currentTags.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: currentTags
-                            .map((t) => Chip(
-                                  label: Text('#$t',
-                                      style: const TextStyle(fontSize: 11.5)),
-                                  visualDensity: VisualDensity.compact,
-                                  onDeleted: isEditable
-                                      ? () => _removeTag(task, t)
-                                      : null,
-                                ))
-                            .toList(),
-                      ),
-                    ),
-                  if (isEditable)
-                    Autocomplete<String>(
-                      optionsBuilder: (val) {
-                        final q = val.text.trim().replaceAll('#', '');
-                        if (q.isEmpty) return allSuggestions.take(5);
-                        return allSuggestions.where(
-                            (s) => s.toLowerCase().contains(q.toLowerCase()));
-                      },
-                      onSelected: (sel) => _addTag(task, sel),
-                      fieldViewBuilder: (ctx, ctrl, focus, onSubmit) {
-                        return TextField(
-                          controller: ctrl,
-                          focusNode: focus,
-                          style: const TextStyle(fontSize: 12.5),
-                          onSubmitted: (v) {
-                            _addTag(task, v);
-                            ctrl.clear();
-                          },
-                          decoration: InputDecoration(
-                            hintText: tr(
-                                'تایپ تگ جدید یا انتخاب از پیشنهادها...',
-                                'Add tag...'),
-                            hintStyle: hintStyle,
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                            suffixIcon: IconButton(
-                              icon: const Icon(Icons.add, size: 18),
-                              onPressed: () {
-                                _addTag(task, ctrl.text);
-                                ctrl.clear();
-                              },
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  const Divider(height: 24),
-
-                  // زیروظایف
-                  StreamBuilder<List<JsonRow>>(
-                    stream: supabase
-                        .from('subtasks')
-                        .stream(primaryKey: ['id'])
-                        .eq('task_id', widget.taskId)
-                        .order('created_at', ascending: true),
-                    builder: (context, subSnap) {
-                      final subs = subSnap.data ?? [];
-                      final doneCount =
-                          subs.where((s) => s['is_completed'] == true).length;
-                      final percent =
-                          subs.isEmpty ? 0.0 : (doneCount / subs.length);
-
-                      return Column(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              _sectionHeader(
-                                  tr('زیروظایف (چک‌لیست)', 'Subtasks'),
-                                  Icons.checklist_rounded,
-                                  cs),
-                              if (subs.isNotEmpty)
-                                Text(
-                                  '${toPersianDigits((percent * 100).round().toString())}٪',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF16A34A),
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          if (subs.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: LinearProgressIndicator(
-                                value: percent,
-                                minHeight: 7,
-                                backgroundColor: cs.surfaceContainerHighest,
-                                valueColor: const AlwaysStoppedAnimation(
-                                    Color(0xFF16A34A)),
-                              ),
-                            ),
-                          ],
+                          _sectionHeader(
+                              tr('یادداشت‌ها و توضیحات', 'Notes'),
+                              Icons.notes_rounded,
+                              cs),
                           const SizedBox(height: 8),
                           if (isEditable) ...[
                             Row(
                               children: [
                                 Expanded(
                                   child: TextField(
-                                    controller: subtaskCtrl,
+                                    controller: noteUpdateCtrl,
+                                    maxLines: 2,
                                     style: const TextStyle(fontSize: 12.5),
-                                    onSubmitted: (_) => _addSubtask(task),
                                     decoration: InputDecoration(
-                                      hintText: tr('افزودن زیروظیفه...',
-                                          'Add subtask...'),
+                                      hintText: tr(
+                                          'ثبت یادداشت یا به‌روزرسانی جدید...',
+                                          'Add new note update...'),
                                       hintStyle: hintStyle,
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 6),
-                                PopupMenuButton<String?>(
-                                  tooltip: tr('ارجاع این زیروظیفه به همکار',
-                                      'Assign subtask'),
-                                  icon: Icon(
-                                    Icons.person_add_alt_1_outlined,
-                                    size: 20,
-                                    color: selectedSubtaskAssignee != null
-                                        ? cs.primary
-                                        : cs.onSurfaceVariant,
-                                  ),
-                                  onSelected: (v) => setState(
-                                      () => selectedSubtaskAssignee = v),
-                                  itemBuilder: (_) => [
-                                    PopupMenuItem<String?>(
-                                      value: null,
-                                      child: Text(
-                                          tr('بدون مسئول', 'Unassigned'),
-                                          style: optionStyle),
-                                    ),
-                                    ...listMembers.map((m) {
-                                      final p = m['profiles'] as JsonRow?;
-                                      return PopupMenuItem<String?>(
-                                        value: m['user_id'] as String,
-                                        child: Text(
-                                          (p?['full_name'] ??
-                                                  p?['email'] ??
-                                                  'عضو')
-                                              .toString(),
-                                          style: optionStyle,
-                                        ),
-                                      );
-                                    }),
-                                  ],
-                                ),
+                                const SizedBox(width: 8),
                                 IconButton.filled(
-                                  onPressed: () => _addSubtask(task),
-                                  icon: const Icon(Icons.add, size: 18),
+                                  tooltip: tr('ثبت یادداشت', 'Save Note'),
+                                  onPressed: () => _addNoteEntry(task),
+                                  icon:
+                                      const Icon(Icons.save_outlined, size: 18),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                           ],
-                          ...subs.map((s) {
-                            final done = s['is_completed'] == true;
-                            final locked = s['is_locked'] == true || !isEditable;
-                            final subAssigneeId = s['assigned_to'] as String?;
-                            final subAssigneeName = subAssigneeId != null
-                                ? (widget.profilesMap[subAssigneeId]
-                                        ?['full_name'] ??
-                                    '')
-                                : '';
-                            final compBy =
-                                (s['completed_by_name'] ?? '').toString();
-                            final compAt = formatAppDate(
-                                s['completed_at'] as String?,
-                                withTime: true);
-
-                            return ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Checkbox(
-                                value: done,
-                                onChanged: locked
-                                    ? null
-                                    : (v) async {
-                                        final checked = v ?? false;
-                                        if (checked) await playTickSound();
-                                        await supabase.from('subtasks').update({
-                                          'is_completed': checked,
-                                          'completed_by':
-                                              checked ? currentUid : null,
-                                          'completed_by_name':
-                                              checked ? currentUserName : '',
-                                          'completed_at': checked
-                                              ? DateTime.now()
-                                                  .toUtc()
-                                                  .toIso8601String()
-                                              : null,
-                                        }).eq('id', s['id']);
-                                      },
-                              ),
-                              title: Text(
-                                s['title'] as String,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  decoration:
-                                      done ? TextDecoration.lineThrough : null,
-                                ),
-                              ),
-                              subtitle: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (subAssigneeName.toString().isNotEmpty)
-                                    Text(
-                                      '${tr('مسئول:', 'Assignee:')} $subAssigneeName',
-                                      style: TextStyle(
-                                          fontSize: 10.5, color: cs.primary),
+                          StreamBuilder<List<JsonRow>>(
+                            stream: supabase
+                                .from('note_history')
+                                .stream(primaryKey: ['id'])
+                                .eq('task_id', widget.taskId)
+                                .order('created_at', ascending: false),
+                            builder: (context, nhSnap) {
+                              final entries = nhSnap.data ?? [];
+                              if (entries.isEmpty) {
+                                final fallback =
+                                    (task['notes'] ?? '').toString();
+                                if (fallback.isEmpty) {
+                                  return Text(
+                                    tr('یادداشتی ثبت نشده است.',
+                                        'No notes yet.'),
+                                    style: hintStyle,
+                                  );
+                                }
+                                return _buildClickableText(fallback);
+                              }
+                              return Column(
+                                children: entries.map((n) {
+                                  return Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: cs.surfaceContainerHighest
+                                          .withAlpha(130),
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
-                                  if (done && compBy.isNotEmpty)
-                                    Text(
-                                      '${tr('تیک توسط:', 'Checked by:')} $compBy • $compAt',
-                                      style: const TextStyle(
-                                          fontSize: 10, color: Colors.green),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Text(
+                                              n['author_name'] as String,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 11),
+                                            ),
+                                            const Spacer(),
+                                            Text(
+                                              formatAppDate(
+                                                  n['created_at'] as String?,
+                                                  withTime: true),
+                                              style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: cs.onSurfaceVariant),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        _buildClickableText(
+                                            n['content'] as String),
+                                      ],
                                     ),
-                                ],
-                              ),
-                              trailing: locked
-                                  ? const Icon(Icons.lock_outline,
-                                      size: 14, color: Colors.grey)
-                                  : IconButton(
-                                      icon: const Icon(Icons.close, size: 16),
-                                      onPressed: () async {
-                                        await supabase
-                                            .from('subtasks')
-                                            .delete()
-                                            .eq('id', s['id']);
-                                      },
-                                    ),
-                            );
-                          }),
-                        ],
-                      );
-                    },
-                  ),
-                  const Divider(height: 24),
-
-                  // یادداشت‌ها
-                  _sectionHeader(
-                      tr('یادداشت‌ها و تاریخچه به‌روزرسانی', 'Notes & History'),
-                      Icons.notes_rounded,
-                      cs),
-                  const SizedBox(height: 8),
-                  if (isEditable)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: noteUpdateCtrl,
-                            maxLines: 2,
-                            style: const TextStyle(fontSize: 12.5),
-                            decoration: InputDecoration(
-                              hintText: tr(
-                                  'ثبت یادداشت یا به‌روزرسانی جدید...',
-                                  'Add new note update...'),
-                              hintStyle: hintStyle,
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton.filled(
-                          tooltip: tr('ثبت یادداشت', 'Save Note'),
-                          onPressed: () => _addNoteEntry(task),
-                          icon: const Icon(Icons.save_outlined, size: 18),
-                        ),
-                      ],
-                    ),
-                  const SizedBox(height: 8),
-                  StreamBuilder<List<JsonRow>>(
-                    stream: supabase
-                        .from('note_history')
-                        .stream(primaryKey: ['id'])
-                        .eq('task_id', widget.taskId)
-                        .order('created_at', ascending: false),
-                    builder: (context, nhSnap) {
-                      final entries = nhSnap.data ?? [];
-                      if (entries.isEmpty) {
-                        final fallback = (task['notes'] ?? '').toString();
-                        if (fallback.isEmpty) {
-                          return Text(
-                            tr('یادداشتی ثبت نشده است.', 'No notes yet.'),
-                            style: hintStyle,
-                          );
-                        }
-                        return _buildClickableText(fallback);
-                      }
-                      return Column(
-                        children: entries.map((n) {
-                          final locked = n['is_locked'] == true;
-                          return Container(
-                            width: double.infinity,
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: cs.surfaceContainerHighest.withAlpha(140),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    if (locked)
-                                      const Padding(
-                                        padding: EdgeInsets.only(left: 4),
-                                        child: Icon(Icons.lock_outline,
-                                            size: 12, color: Colors.grey),
-                                      ),
-                                    Text(
-                                      n['author_name'] as String,
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 11),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      formatAppDate(n['created_at'] as String?,
-                                          withTime: true),
-                                      style: TextStyle(
-                                          fontSize: 10,
-                                          color: cs.onSurfaceVariant),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                _buildClickableText(n['content'] as String),
-                              ],
-                            ),
-                          );
-                        }).toList(),
-                      );
-                    },
-                  ),
-                  const Divider(height: 24),
-
-                  // فایل‌های ضمیمه
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _sectionHeader(tr('فایل‌های ضمیمه', 'Attachments'),
-                              Icons.attach_file_rounded, cs),
-                          Text(
-                            tr('حداکثر حجم هر فایل: ۵۰ مگابایت',
-                                'Max file size: 50 MB'),
-                            style: hintStyle,
+                                  );
+                                }).toList(),
+                              );
+                            },
                           ),
                         ],
                       ),
-                      if (isEditable)
-                        FilledButton.tonalIcon(
-                          onPressed: uploadingFile ? null : _uploadAttachment,
-                          icon: uploadingFile
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.upload_file_rounded, size: 16),
-                          label: Text(
-                            uploadingFile
-                                ? tr('در حال آپلود...', 'Uploading...')
-                                : tr('افزودن فایل', 'Add File'),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 6),
-                  StreamBuilder<List<JsonRow>>(
-                    stream: supabase
-                        .from('task_attachments')
-                        .stream(primaryKey: ['id'])
-                        .eq('task_id', widget.taskId)
-                        .order('created_at', ascending: true),
-                    builder: (context, attSnap) {
-                      final files = attSnap.data ?? [];
-                      if (files.isEmpty) {
-                        return Text(
-                          tr('فایلی ضمیمه نشده است.', 'No files attached.'),
-                          style: hintStyle,
-                        );
-                      }
-                      return Column(
-                        children: files.map((f) {
-                          final size = (f['file_size'] as num?)?.toInt() ?? 0;
-                          return Card(
-                            elevation: 0,
-                            color: cs.surfaceContainerHighest,
-                            margin: const EdgeInsets.only(bottom: 6),
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(Icons.insert_drive_file_outlined,
-                                  size: 18, color: cs.primary),
-                              title: Text(f['file_name'] as String,
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis),
-                              subtitle: Text(formatBytes(size),
-                                  style: const TextStyle(fontSize: 10.5)),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
+                  const SizedBox(height: 12),
+
+                  // ۴. زمان‌بندی، اولویت، مسئول و برچسب‌ها (جمع‌وجور و مرتب)
+                  Card(
+                    elevation: 0,
+                    color: cs.surfaceContainerLowest,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _sectionHeader(
+                              tr('زمان‌بندی، اولویت و مسئول',
+                                  'Schedule, Priority & Assignee'),
+                              Icons.tune_rounded,
+                              cs),
+                          const SizedBox(height: 10),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: isEditable ? () => _pickDueDate(task) : null,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: dueStr.isNotEmpty
+                                    ? cs.primaryContainer.withAlpha(90)
+                                    : cs.surfaceContainerHighest.withAlpha(120),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: dueStr.isNotEmpty
+                                      ? cs.primary.withAlpha(140)
+                                      : cs.outlineVariant,
+                                ),
+                              ),
+                              child: Row(
                                 children: [
-                                  IconButton(
-                                    tooltip: tr('دانلود', 'Download'),
-                                    icon: const Icon(Icons.download_rounded,
-                                        size: 18),
-                                    onPressed: () => _openAttachment(f),
+                                  Icon(Icons.calendar_month_rounded,
+                                      size: 20, color: cs.primary),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          tr('تاریخ سررسید', 'Due Date'),
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.bold,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                        Text(
+                                          dueStr.isEmpty
+                                              ? tr('انتخاب تاریخ',
+                                                  'Tap to pick a date')
+                                              : dueStr,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: dueStr.isNotEmpty
+                                                ? cs.primary
+                                                : cs.onSurfaceVariant,
+                                            fontWeight: dueStr.isNotEmpty
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  if (isEditable)
+                                  if (dueStr.isNotEmpty && isEditable)
                                     IconButton(
-                                      tooltip: tr('حذف فایل', 'Delete file'),
-                                      icon: const Icon(Icons.delete_outline,
-                                          color: Colors.red, size: 18),
-                                      onPressed: () => _deleteAttachment(f),
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.clear, size: 17),
+                                      onPressed: () async {
+                                        await supabase.from('tasks').update(
+                                            {'due_date': null}).eq(
+                                            'id', task['id']);
+                                        await logActivity(
+                                            widget.taskId,
+                                            currentUserName,
+                                            'تاریخ سررسید را حذف کرد');
+                                      },
                                     ),
                                 ],
                               ),
                             ),
-                          );
-                        }).toList(),
-                      );
-                    },
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  value: currentPriority,
+                                  style: optionStyle,
+                                  decoration: InputDecoration(
+                                    labelText: tr('اولویت', 'Priority'),
+                                    labelStyle: labelStyle,
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: [
+                                    DropdownMenuItem(
+                                      value: 'normal',
+                                      child: Text(tr('عادی', 'Normal'),
+                                          style: optionStyle),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'medium',
+                                      child: Text(
+                                        tr('متوسط', 'Medium'),
+                                        style: optionStyle.copyWith(
+                                            color: Colors.orange.shade700),
+                                      ),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'urgent',
+                                      child: Text(
+                                        tr('فوری', 'Urgent'),
+                                        style: optionStyle.copyWith(
+                                            color: Colors.red,
+                                            fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: isEditable
+                                      ? (v) async {
+                                          if (v == null) return;
+                                          await supabase.from('tasks').update(
+                                              {'priority': v}).eq(
+                                              'id', task['id']);
+                                          await logActivity(
+                                              widget.taskId,
+                                              currentUserName,
+                                              'اولویت را به $v تغییر داد');
+                                        }
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  value: currentRecurrence,
+                                  style: optionStyle,
+                                  decoration: InputDecoration(
+                                    labelText: tr('تکرار', 'Repeat'),
+                                    labelStyle: labelStyle,
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: [
+                                    DropdownMenuItem(
+                                        value: 'none',
+                                        child: Text(tr('بدون تکرار', 'None'),
+                                            style: optionStyle)),
+                                    DropdownMenuItem(
+                                        value: 'daily',
+                                        child: Text(tr('روزانه', 'Daily'),
+                                            style: optionStyle)),
+                                    DropdownMenuItem(
+                                        value: 'weekly',
+                                        child: Text(tr('هفتگی', 'Weekly'),
+                                            style: optionStyle)),
+                                    DropdownMenuItem(
+                                        value: 'monthly',
+                                        child: Text(tr('ماهانه', 'Monthly'),
+                                            style: optionStyle)),
+                                  ],
+                                  onChanged: isEditable
+                                      ? (v) async {
+                                          if (v == null) return;
+                                          await supabase.from('tasks').update(
+                                              {'recurrence': v}).eq(
+                                              'id', task['id']);
+                                          await logActivity(
+                                              widget.taskId,
+                                              currentUserName,
+                                              'تکرار را به $v تغییر داد');
+                                        }
+                                      : null,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<String?>(
+                            value: listMembers
+                                    .any((m) => m['user_id'] == currentAssignee)
+                                ? currentAssignee
+                                : null,
+                            style: optionStyle,
+                            decoration: InputDecoration(
+                              labelText: tr('مسئول اصلی کار', 'Task Assignee'),
+                              labelStyle: labelStyle,
+                              prefixIcon:
+                                  const Icon(Icons.person_outline, size: 18),
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: [
+                              DropdownMenuItem<String?>(
+                                value: null,
+                                child: Text(tr('تعیین نشده', 'Unassigned'),
+                                    style: optionStyle),
+                              ),
+                              ...listMembers.map((m) {
+                                final prof = m['profiles'] as JsonRow?;
+                                return DropdownMenuItem<String?>(
+                                  value: m['user_id'] as String,
+                                  child: Text(
+                                    (prof?['full_name'] ??
+                                            prof?['email'] ??
+                                            'عضو')
+                                        .toString(),
+                                    style: optionStyle,
+                                  ),
+                                );
+                              }),
+                            ],
+                            onChanged: isEditable
+                                ? (val) async {
+                                    await supabase.from('tasks').update(
+                                        {'assigned_to': val}).eq(
+                                        'id', task['id']);
+                                    final targetName = val != null
+                                        ? (widget.profilesMap[val]
+                                                ?['full_name'] ??
+                                            '')
+                                        : 'تعیین نشده';
+                                    await logActivity(
+                                        widget.taskId,
+                                        currentUserName,
+                                        'مسئول کار را به $targetName تغییر داد');
+                                    if (val != null) {
+                                      await sendAppNotification(
+                                        targetUserId: val,
+                                        title: tr('کار جدید به شما واگذار شد',
+                                            'Task assigned to you'),
+                                        body: task['title'] as String,
+                                        taskId: widget.taskId,
+                                        listId: task['list_id'] as String?,
+                                      );
+                                    }
+                                  }
+                                : null,
+                          ),
+                          const SizedBox(height: 12),
+                          if (currentTags.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: currentTags
+                                    .map((t) => Chip(
+                                          label: Text('#$t',
+                                              style: const TextStyle(
+                                                  fontSize: 11.5)),
+                                          visualDensity: VisualDensity.compact,
+                                          onDeleted: isEditable
+                                              ? () => _removeTag(task, t)
+                                              : null,
+                                        ))
+                                    .toList(),
+                              ),
+                            ),
+                          if (isEditable)
+                            Autocomplete<String>(
+                              optionsBuilder: (val) {
+                                final q = val.text.trim().replaceAll('#', '');
+                                if (q.isEmpty) return allSuggestions.take(5);
+                                return allSuggestions.where((s) => s
+                                    .toLowerCase()
+                                    .contains(q.toLowerCase()));
+                              },
+                              onSelected: (sel) => _addTag(task, sel),
+                              fieldViewBuilder: (ctx, ctrl, focus, onSubmit) {
+                                return TextField(
+                                  controller: ctrl,
+                                  focusNode: focus,
+                                  style: const TextStyle(fontSize: 12.5),
+                                  onSubmitted: (v) {
+                                    _addTag(task, v);
+                                    ctrl.clear();
+                                  },
+                                  decoration: InputDecoration(
+                                    hintText: tr(
+                                        'افزودن برچسب (تگ)...', 'Add tag...'),
+                                    hintStyle: hintStyle,
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                    suffixIcon: IconButton(
+                                      icon: const Icon(Icons.add, size: 18),
+                                      onPressed: () {
+                                        _addTag(task, ctrl.text);
+                                        ctrl.clear();
+                                      },
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                  const Divider(height: 24),
+                  const SizedBox(height: 12),
 
-                  // گفت‌وگو و تبادل نظر
+                  // ۵. فایل‌های ضمیمه
+                  Card(
+                    elevation: 0,
+                    color: cs.surfaceContainerLowest,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _sectionHeader(
+                                        tr('فایل‌های ضمیمه', 'Attachments'),
+                                        Icons.attach_file_rounded,
+                                        cs),
+                                    Text(
+                                      tr('حداکثر حجم هر فایل: ۵۰ مگابایت',
+                                          'Max file size: 50 MB'),
+                                      style: hintStyle,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (isEditable)
+                                FilledButton.tonalIcon(
+                                  onPressed:
+                                      uploadingFile ? null : _uploadAttachment,
+                                  icon: uploadingFile
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.upload_file_rounded,
+                                          size: 16),
+                                  label: Text(
+                                    uploadingFile
+                                        ? tr('آپلود...', 'Uploading...')
+                                        : tr('افزودن فایل', 'Add File'),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          StreamBuilder<List<JsonRow>>(
+                            stream: supabase
+                                .from('task_attachments')
+                                .stream(primaryKey: ['id'])
+                                .eq('task_id', widget.taskId)
+                                .order('created_at', ascending: true),
+                            builder: (context, attSnap) {
+                              final files = attSnap.data ?? [];
+                              if (files.isEmpty) {
+                                return Text(
+                                  tr('فایلی ضمیمه نشده است.',
+                                      'No files attached.'),
+                                  style: hintStyle,
+                                );
+                              }
+                              return Column(
+                                children: files.map((f) {
+                                  final size =
+                                      (f['file_size'] as num?)?.toInt() ?? 0;
+                                  return Card(
+                                    elevation: 0,
+                                    color: cs.surfaceContainerHighest,
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: Icon(
+                                          Icons.insert_drive_file_outlined,
+                                          size: 18,
+                                          color: cs.primary),
+                                      title: Text(f['file_name'] as String,
+                                          style: const TextStyle(fontSize: 12),
+                                          overflow: TextOverflow.ellipsis),
+                                      subtitle: Text(formatBytes(size),
+                                          style:
+                                              const TextStyle(fontSize: 10.5)),
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            tooltip: tr('دانلود', 'Download'),
+                                            icon: const Icon(
+                                                Icons.download_rounded,
+                                                size: 18),
+                                            onPressed: () =>
+                                                _openAttachment(f),
+                                          ),
+                                          if (isEditable)
+                                            IconButton(
+                                              tooltip: tr(
+                                                  'حذف فایل', 'Delete file'),
+                                              icon: const Icon(
+                                                  Icons.delete_outline,
+                                                  color: Colors.red,
+                                                  size: 18),
+                                              onPressed: () =>
+                                                  _deleteAttachment(f),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // ۶. گفت‌وگو و تبادل نظر
                   _sectionHeader(
                       tr('گفت‌وگو و تبادل نظر (با @ منشن کنید)',
-                          'Comments (use @ to mention)'),
+                          'Comments (type @ to mention)'),
                       Icons.chat_bubble_outline_rounded,
                       cs),
                   const SizedBox(height: 8),
@@ -1398,61 +1792,107 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                       );
                     },
                   ),
-                  const Divider(height: 24),
 
-                  // سابقه تغییرات
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: _sectionHeader(
-                        tr('سابقه تغییرات (Activity Log)', 'Activity Log'),
-                        Icons.history_rounded,
-                        cs),
-                    children: [
-                      StreamBuilder<List<JsonRow>>(
-                        stream: supabase
-                            .from('activity_logs')
-                            .stream(primaryKey: ['id'])
-                            .eq('task_id', widget.taskId)
-                            .order('created_at', ascending: false),
-                        builder: (context, logSnap) {
-                          final logs = logSnap.data ?? [];
-                          if (logs.isEmpty) {
-                            return Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text(
-                                tr('تغییری ثبت نشده است.', 'No activity yet.'),
-                                style: hintStyle,
-                              ),
+                  // ۷. سابقه تغییرات (فقط برای مدیران کل نمایش داده می‌شود)
+                  if (isSuperAdmin) ...[
+                    const Divider(height: 24),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: _sectionHeader(
+                          tr('سابقه تغییرات (ویژه مدیر کل)',
+                              'Activity Log (Super Admin)'),
+                          Icons.history_rounded,
+                          cs),
+                      children: [
+                        StreamBuilder<List<JsonRow>>(
+                          stream: supabase
+                              .from('activity_logs')
+                              .stream(primaryKey: ['id'])
+                              .eq('task_id', widget.taskId)
+                              .order('created_at', ascending: false),
+                          builder: (context, logSnap) {
+                            final logs = logSnap.data ?? [];
+                            if (logs.isEmpty) {
+                              return Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  tr('تغییری ثبت نشده است.',
+                                      'No activity yet.'),
+                                  style: hintStyle,
+                                ),
+                              );
+                            }
+                            return Column(
+                              children: logs
+                                  .take(50)
+                                  .map((l) => ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        leading:
+                                            const Icon(Icons.history, size: 15),
+                                        title: Text(
+                                          '${l['actor_name']}: ${l['action']}',
+                                          style:
+                                              const TextStyle(fontSize: 11.5),
+                                        ),
+                                        subtitle: Text(
+                                          formatAppDate(
+                                              l['created_at'] as String?,
+                                              withTime: true),
+                                          style: const TextStyle(fontSize: 10),
+                                        ),
+                                      ))
+                                  .toList(),
                             );
-                          }
-                          return Column(
-                            children: logs
-                                .take(20)
-                                .map((l) => ListTile(
-                                      dense: true,
-                                      contentPadding: EdgeInsets.zero,
-                                      leading:
-                                          const Icon(Icons.history, size: 15),
-                                      title: Text(
-                                        '${l['actor_name']}: ${l['action']}',
-                                        style: const TextStyle(fontSize: 11.5),
-                                      ),
-                                      subtitle: Text(
-                                        formatAppDate(
-                                            l['created_at'] as String?,
-                                            withTime: true),
-                                        style: const TextStyle(fontSize: 10),
-                                      ),
-                                    ))
-                                .toList(),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
+
+            // پیشنهاد خودکار @منشن بالای کادر پیام
+            if (isEditable && mentionCandidates.isNotEmpty)
+              Container(
+                constraints: const BoxConstraints(maxHeight: 160),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHigh,
+                  border: Border(top: BorderSide(color: cs.outlineVariant)),
+                ),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: mentionCandidates.length,
+                  itemBuilder: (_, i) {
+                    final p = mentionCandidates[i];
+                    final uname = (p['username'] ?? '').toString();
+                    final fname = (p['full_name'] ?? '').toString();
+                    final emailPrefix =
+                        (p['email'] ?? '').toString().split('@').first;
+                    final handle = uname.isNotEmpty
+                        ? uname
+                        : (fname.isNotEmpty ? fname : emailPrefix);
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: CircleAvatar(
+                        radius: 12,
+                        child: Text(
+                          (fname.isNotEmpty ? fname[0] : '@'),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                      title: Text(fname.isNotEmpty ? fname : handle,
+                          style: const TextStyle(fontSize: 12)),
+                      subtitle: Text('@$handle',
+                          style: TextStyle(fontSize: 10.5, color: cs.primary)),
+                      onTap: () => _insertMention(handle),
+                    );
+                  },
+                ),
+              ),
+
             if (isEditable)
               Container(
                 padding: const EdgeInsets.all(10),
@@ -1468,8 +1908,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                         style: const TextStyle(fontSize: 12.5),
                         onSubmitted: (_) => _addComment(task),
                         decoration: InputDecoration(
-                          hintText: tr('نوشتن پیام برای همکاران...',
-                              'Write a comment...'),
+                          hintText: tr(
+                              'نوشتن پیام... (برای منشن @ بزنید)',
+                              'Write a comment... (@ to mention)'),
                           hintStyle: hintStyle,
                           border: const OutlineInputBorder(),
                           isDense: true,
