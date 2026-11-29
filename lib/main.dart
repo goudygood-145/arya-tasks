@@ -92,19 +92,42 @@ class _AuthScreenState extends State<AuthScreen> {
     super.dispose();
   }
 
+  bool _isStrongPassword(String pass) {
+    if (pass.length < 8) return false;
+    final hasUpper = RegExp(r'[A-Z]').hasMatch(pass);
+    final hasLower = RegExp(r'[a-z]').hasMatch(pass);
+    final hasDigit = RegExp(r'[0-9]').hasMatch(pass);
+    final hasSymbol =
+        RegExp(r'''[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~`;']''').hasMatch(pass);
+    return hasUpper && hasLower && hasDigit && hasSymbol;
+  }
+
   Future<void> _submit() async {
     final email = emailCtrl.text.trim();
     final pass = passCtrl.text.trim();
     final name = nameCtrl.text.trim();
 
-    if (email.isEmpty || pass.length < 6) {
-      _showMsg(tr('ایمیل معتبر و رمز حداقل ۶ کاراکتری وارد کنید.',
-          'Enter valid email and 6+ char password.'));
+    if (email.isEmpty || !email.contains('@')) {
+      _showMsg(tr('لطفاً یک ایمیل معتبر وارد کنید.', 'Enter a valid email.'));
       return;
     }
-    if (!isLogin && name.isEmpty) {
-      _showMsg(tr('نام و نام خانوادگی را وارد کنید.', 'Enter your full name.'));
-      return;
+    if (isLogin) {
+      if (pass.length < 6) {
+        _showMsg(tr('رمز عبور را وارد کنید.', 'Enter your password.'));
+        return;
+      }
+    } else {
+      if (name.isEmpty) {
+        _showMsg(tr('نام و نام خانوادگی را وارد کنید.', 'Enter your full name.'));
+        return;
+      }
+      if (!_isStrongPassword(pass)) {
+        _showMsg(tr(
+          'رمز عبور ضعیف است! باید حداقل ۸ کاراکتر و شامل حروف بزرگ، حروف کوچک انگلیسی، عدد و علامت (مثل @#\$) باشد.',
+          'Password must be 8+ chars with uppercase, lowercase, number, and symbol.',
+        ));
+        return;
+      }
     }
 
     setState(() => loading = true);
@@ -228,7 +251,14 @@ class _AuthScreenState extends State<AuthScreen> {
                       textDirection: TextDirection.ltr,
                       onSubmitted: (_) => _submit(),
                       decoration: InputDecoration(
-                        labelText: tr('رمز عبور (حداقل ۶ کاراکتر)', 'Password (6+ chars)'),
+                        labelText: tr('رمز عبور', 'Password'),
+                        helperText: isLogin
+                            ? null
+                            : tr(
+                                'حداقل ۸ کاراکتر شامل حروف بزرگ و کوچک انگلیسی، عدد و علامت (مثل @#\$)',
+                                'Min 8 chars: uppercase, lowercase, number & symbol (@#\$)',
+                              ),
+                        helperMaxLines: 2,
                         prefixIcon: const Icon(Icons.lock_outline),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -297,7 +327,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String? selectedListId;
   String? quickAddTargetListId;
-  // all, today, overdue, starred, assigned, planned
   String smartFilter = 'all';
   String? starredListFilterId;
   String? selectedTaskId;
@@ -305,7 +334,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool showSearch = false;
   String get sortBy => appSettings.sortBy;
 
-  // انتخاب چندتایی و ترتیب دستی
   bool selectionMode = false;
   final Set<String> selectedTaskIds = {};
   List<String> _manualOrderIds = [];
@@ -316,8 +344,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final quickAddCtrl = TextEditingController();
   final searchCtrl = TextEditingController();
   StreamSubscription? _sessionSub;
-  StreamSubscription? _tasksSub;
-  StreamSubscription? _subtasksSub;
+  RealtimeChannel? _realtimeChannel;
   late final Stream<List<JsonRow>> _notificationsStream;
 
   String get currentUserId => supabase.auth.currentUser!.id;
@@ -352,25 +379,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .from('notifications')
         .stream(primaryKey: ['id'])
         .eq('user_id', currentUserId);
-    _tasksSub = supabase
-        .from('tasks')
-        .stream(primaryKey: ['id'])
-        .order('created_at', ascending: false)
-        .listen((rows) {
-      if (mounted) {
-        setState(() => _allTasks = List<JsonRow>.from(rows));
-      }
-    });
-    _subtasksSub = supabase.from('subtasks').stream(primaryKey: ['id']).listen((rows) {
-      if (mounted) {
-        setState(() => _allSubtasks = List<JsonRow>.from(rows));
-      }
-    });
     appSettings.addListener(_onSettingsChanged);
+    _setupRealtimeSync();
     _loadManualOrder();
     _initSessionWatch();
     _loadInitialData();
-    _refreshTasks();
     _refreshStorage();
     _checkAndroidPermissions();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -382,7 +395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkAndroidPermissions();
-      _refreshTasks();
+      _loadInitialData(silent: true);
     }
   }
 
@@ -391,11 +404,104 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     appSettings.removeListener(_onSettingsChanged);
     _sessionSub?.cancel();
-    _tasksSub?.cancel();
-    _subtasksSub?.cancel();
+    if (_realtimeChannel != null) {
+      supabase.removeChannel(_realtimeChannel!);
+    }
     quickAddCtrl.dispose();
     searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _setupRealtimeSync() {
+    _realtimeChannel = supabase.channel('ha_tasks_live_sync')
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'tasks',
+        callback: (payload) {
+          if (!mounted) return;
+          setState(() {
+            if (payload.eventType == PostgresChangeEvent.insert) {
+              final rec = JsonRow.from(payload.newRecord);
+              _allTasks.removeWhere((t) => t['id'] == rec['id']);
+              _allTasks.insert(0, rec);
+            } else if (payload.eventType == PostgresChangeEvent.update) {
+              final rec = JsonRow.from(payload.newRecord);
+              final idx = _allTasks.indexWhere((t) => t['id'] == rec['id']);
+              if (idx != -1) {
+                _allTasks[idx] = rec;
+              } else {
+                _allTasks.insert(0, rec);
+              }
+            } else if (payload.eventType == PostgresChangeEvent.delete) {
+              final id = payload.oldRecord['id'];
+              if (id != null) _allTasks.removeWhere((t) => t['id'] == id);
+            }
+          });
+        },
+      )
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'subtasks',
+        callback: (payload) {
+          if (!mounted) return;
+          setState(() {
+            if (payload.eventType == PostgresChangeEvent.insert) {
+              final rec = JsonRow.from(payload.newRecord);
+              _allSubtasks.removeWhere((s) => s['id'] == rec['id']);
+              _allSubtasks.add(rec);
+            } else if (payload.eventType == PostgresChangeEvent.update) {
+              final rec = JsonRow.from(payload.newRecord);
+              final idx = _allSubtasks.indexWhere((s) => s['id'] == rec['id']);
+              if (idx != -1) {
+                _allSubtasks[idx] = rec;
+              } else {
+                _allSubtasks.add(rec);
+              }
+            } else if (payload.eventType == PostgresChangeEvent.delete) {
+              final id = payload.oldRecord['id'];
+              if (id != null) _allSubtasks.removeWhere((s) => s['id'] == id);
+            }
+          });
+        },
+      )
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'lists',
+        callback: (_) => _loadInitialData(silent: true),
+      )
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'list_members',
+        callback: (_) => _loadInitialData(silent: true),
+      )
+      ..subscribe();
+  }
+
+  Future<List<JsonRow>> _fetchAllRows(
+    String table, {
+    String? orderBy,
+    bool ascending = false,
+  }) async {
+    final all = <JsonRow>[];
+    const pageSize = 1000;
+    int from = 0;
+    while (true) {
+      final query = supabase.from(table).select();
+      final List data = orderBy != null
+          ? await query
+              .order(orderBy, ascending: ascending)
+              .range(from, from + pageSize - 1)
+          : await query.range(from, from + pageSize - 1);
+      if (data.isEmpty) break;
+      all.addAll(data.map((e) => JsonRow.from(e)));
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+    return all;
   }
 
   Future<void> _checkAndroidPermissions() async {
@@ -442,22 +548,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshTasks() async {
     try {
-      final tData = await supabase
-          .from('tasks')
-          .select()
-          .order('created_at', ascending: false);
-      final sData = await supabase.from('subtasks').select();
+      final results = await Future.wait([
+        _fetchAllRows('tasks', orderBy: 'created_at', ascending: false),
+        _fetchAllRows('subtasks'),
+      ]);
       if (mounted) {
         setState(() {
-          _allTasks = List<JsonRow>.from(tData);
-          _allSubtasks = List<JsonRow>.from(sData);
+          _allTasks = results[0];
+          _allSubtasks = results[1];
         });
       }
     } catch (_) {}
   }
 
-  Future<void> _loadInitialData() async {
-    setState(() => loadingLists = true);
+  Future<void> _loadInitialData({bool silent = false}) async {
+    if (!silent) setState(() => loadingLists = true);
     try {
       final profData = await supabase.from('profiles').select();
       final map = <String, JsonRow>{};
@@ -503,7 +608,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) {
         setState(() => loadingLists = false);
-        _showMsg('${tr('خطا در دریافت داده‌ها:', 'Error:')} $e');
+        if (!silent) _showMsg('${tr('خطا در دریافت داده‌ها:', 'Error:')} $e');
       }
     }
   }
@@ -531,6 +636,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selectedTaskIds.clear();
     });
     if (listId != null) _loadMembers(listId);
+  }
+
+  void _openTaskById(String taskId, List<String> allTags) {
+    final isDesktop = MediaQuery.of(context).size.width >= 920;
+    final task = _allTasks.where((t) => t['id'] == taskId).firstOrNull;
+    final canEdit = _canEditList(task?['list_id'] as String?);
+    if (isDesktop) {
+      setState(() => selectedTaskId = taskId);
+    } else {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: Text(tr('جزئیات کار', 'Task Details'))),
+            body: TaskDetailPanel(
+              taskId: taskId,
+              profilesMap: profilesMap,
+              existingTags: allTags,
+              canEdit: canEdit,
+              onStorageChanged: _refreshStorage,
+              onDeleted: () {
+                Navigator.pop(context);
+                _refreshTasks();
+              },
+            ),
+          ),
+        ),
+      ).then((_) => _refreshTasks());
+    }
   }
 
   void _toggleTaskSelection(String taskId) {
@@ -648,7 +782,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  // افزودن سریع کار از طریق پنجره (برای صفحه اصلی و گوشی)
   Future<void> _showQuickAddTaskDialog() async {
     final titleCtrl = TextEditingController();
     final editableLists =
@@ -726,7 +859,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  // ساخت لیست جدید (پشتیبانی از کلید Enter)
   Future<void> _createListDialog() async {
     final ctrl = TextEditingController();
     final title = await showDialog<String>(
@@ -1325,6 +1457,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
           title: Text(tr('اعضای لیست و سطح دسترسی', 'List Members & Roles')),
           content: SizedBox(
             width: 420,
@@ -1332,32 +1466,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (_canEditList(selectedListId)) ...[
+                  TextField(
+                    controller: emailCtrl,
+                    textDirection: TextDirection.ltr,
+                    decoration: InputDecoration(
+                      hintText: tr('ایمیل همکار', 'Employee email'),
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
-                        child: TextField(
-                          controller: emailCtrl,
-                          textDirection: TextDirection.ltr,
-                          decoration: InputDecoration(
-                            hintText: tr('ایمیل همکار', 'Employee email'),
-                            border: const OutlineInputBorder(),
+                        child: DropdownButtonFormField<String>(
+                          value: selectedRole,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
                             isDense: true,
                           ),
+                          items: [
+                            DropdownMenuItem(
+                                value: 'member',
+                                child: Text(tr('عضو (ویرایش)', 'Member'))),
+                            DropdownMenuItem(
+                                value: 'viewer',
+                                child: Text(tr('ناظر (فقط‌خواندنی)', 'Viewer'))),
+                          ],
+                          onChanged: (v) => setD(() => selectedRole = v!),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      DropdownButton<String>(
-                        value: selectedRole,
-                        items: [
-                          DropdownMenuItem(
-                              value: 'member', child: Text(tr('عضو', 'Member'))),
-                          DropdownMenuItem(
-                              value: 'viewer',
-                              child: Text(tr('ناظر', 'Viewer'))),
-                        ],
-                        onChanged: (v) => setD(() => selectedRole = v!),
-                      ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       FilledButton(
                         onPressed: () async {
                           final mail = emailCtrl.text.trim().toLowerCase();
@@ -1449,18 +1588,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _showNotificationsDialog() async {
+  Future<void> _showNotificationsDialog(List<String> allTags) async {
     final rows = await supabase
         .from('notifications')
         .select()
         .eq('user_id', currentUserId)
         .order('created_at', ascending: false)
-        .limit(30);
+        .limit(40);
     final items = List<JsonRow>.from(rows);
     if (!mounted) return;
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
         title: Row(
           children: [
             const Icon(Icons.notifications_active_outlined),
@@ -1485,7 +1625,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: Text(tr('اعلان جدیدی وجود ندارد.', 'No notifications.')),
                 )
               : ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 340),
+                  constraints: const BoxConstraints(maxHeight: 360),
                   child: ListView.builder(
                     shrinkWrap: true,
                     itemCount: items.length,
@@ -1502,7 +1642,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           color: unread ? Colors.red : Colors.grey,
                         ),
                         title: Text(
-                          n['title'] as String,
+                          (n['title'] ?? '').toString(),
                           style: TextStyle(
                             fontWeight:
                                 unread ? FontWeight.bold : FontWeight.normal,
@@ -1512,15 +1652,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           '${n['body'] ?? ''}\n${formatAppDate(n['created_at'] as String?, withTime: true)}',
                           style: const TextStyle(fontSize: 11),
                         ),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            size: 18, color: Colors.grey),
                         onTap: () async {
                           await supabase
                               .from('notifications')
                               .update({'is_read': true}).eq('id', n['id']);
-                          if (n['task_id'] != null) {
-                            setState(() =>
-                                selectedTaskId = n['task_id'] as String);
-                          }
                           if (ctx.mounted) Navigator.pop(ctx);
+                          await _loadInitialData(silent: true);
+                          if (!mounted) return;
+                          final lid = n['list_id'] as String?;
+                          final tid = n['task_id'] as String?;
+                          if (lid != null &&
+                              lists.any((l) => l['id'] == lid)) {
+                            _selectList(lid);
+                          }
+                          if (tid != null) {
+                            _openTaskById(tid, allTags);
+                          }
                         },
                       );
                     },
@@ -1566,8 +1715,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (selectedListId == null && smartFilter == 'starred') {
         payload['is_starred'] = true;
       }
-      await supabase.from('tasks').insert(payload);
-      await _refreshTasks();
+      final inserted = await supabase
+          .from('tasks')
+          .insert(payload)
+          .select()
+          .single();
+      if (mounted) {
+        setState(() {
+          _allTasks.removeWhere((t) => t['id'] == inserted['id']);
+          _allTasks.insert(0, JsonRow.from(inserted));
+        });
+      }
     } catch (e) {
       _showMsg('$e');
     }
@@ -1735,7 +1893,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await supabase
               .from('tasks')
               .update({'list_id': lid}).eq('id', task['id']);
-          await _refreshTasks();
           _showMsg(tr(
             'کار «${task['title']}» به لیست «${list['title']}» منتقل شد.',
             'Moved "${task['title']}" to "${list['title']}".',
@@ -2102,8 +2259,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         filtered.where((t) => t['is_completed'] != true).toList();
     final doneTasks = filtered.where((t) => t['is_completed'] == true).toList();
 
-    final canAddHere =
-        selectedListId == null || _canEditList(selectedListId);
+    final canAddHere = selectedListId == null || _canEditList(selectedListId);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -2167,10 +2323,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-            // کادر افزودن سریع کار (هم در لیست‌ها و هم در صفحه اصلی «همه کارها»)
             if (canAddHere)
               Container(
-                margin: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 6),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
@@ -2265,7 +2420,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     )
                   : ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 84),
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 84),
                       children: [
                         ReorderableListView.builder(
                           shrinkWrap: true,
@@ -2279,7 +2434,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 .toList();
                             final moved = ids.removeAt(oldIndex);
                             ids.insert(newIndex, moved);
-                            // حفظ ترتیب سایر کارها و اعمال ترتیب جدید
                             final rest = _manualOrderIds
                                 .where((id) => !ids.contains(id))
                                 .toList();
@@ -2349,20 +2503,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final isMultiSelected = selectionMode && selectedTaskIds.contains(taskId);
     final isSelected = isDesktop && !selectionMode && selectedTaskId == taskId;
     final canEdit = _canEditList(task['list_id'] as String?);
-    final dueDate = formatAppDate(task['due_date'] as String?);
+    final rawDue = task['due_date'] as String?;
+    final dueDt = DateTime.tryParse(rawDue ?? '')?.toLocal();
+    final isOverdue = !isDone && dueDt != null && _isOverdue(dueDt);
+    final dueDate = formatAppDate(rawDue);
     final prio = (task['priority'] as String?) ?? 'normal';
     final tags = List<String>.from((task['tags'] as List?) ?? []);
 
+    // نمایش دقیق مسئول اصلی کار + مسئولین زیروظایف بدون جا ماندن اسم قبلی
     final assigneeNames = <String>{};
+    final mainAssigneeId = task['assigned_to'] as String?;
+    if (mainAssigneeId != null && profilesMap[mainAssigneeId] != null) {
+      assigneeNames
+          .add((profilesMap[mainAssigneeId]!['full_name'] ?? '').toString());
+    }
     for (final s in subs) {
       final uid = s['assigned_to'] as String?;
       if (uid != null && profilesMap[uid] != null) {
-        assigneeNames.add((profilesMap[uid]!['full_name'] ?? '').toString());
-      }
-    }
-    if (assigneeNames.isEmpty && task['assigned_to'] != null) {
-      final uid = task['assigned_to'] as String;
-      if (profilesMap[uid] != null) {
         assigneeNames.add((profilesMap[uid]!['full_name'] ?? '').toString());
       }
     }
@@ -2374,28 +2531,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final listName = listTitleMap[task['list_id']] ?? '';
 
     Color prioColor = Colors.transparent;
-    if (prio == 'urgent') prioColor = Colors.red;
-    if (prio == 'medium') prioColor = Colors.orange;
+    if (isOverdue) {
+      prioColor = Colors.red.shade600;
+    } else if (prio == 'urgent') {
+      prioColor = Colors.red;
+    } else if (prio == 'medium') {
+      prioColor = Colors.orange;
+    }
+
+    final cardColor = isMultiSelected
+        ? cs.secondaryContainer
+        : (isSelected
+            ? cs.primaryContainer.withAlpha(130)
+            : (isOverdue
+                ? Colors.red.withAlpha(24)
+                : (isDone ? cs.surface.withAlpha(170) : cs.surface)));
 
     final cardWidget = GestureDetector(
       onSecondaryTapDown: (d) => _showTaskContextMenu(d.globalPosition, task),
       child: Card(
         elevation: (isSelected || isMultiSelected) ? 3 : 0.8,
-        color: isMultiSelected
-            ? cs.secondaryContainer
-            : (isSelected
-                ? cs.primaryContainer.withAlpha(130)
-                : (isDone ? cs.surface.withAlpha(170) : cs.surface)),
+        color: cardColor,
         margin: const EdgeInsets.only(bottom: 8),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: (isSelected || isMultiSelected)
               ? BorderSide(color: cs.primary, width: 1.6)
               : (prioColor != Colors.transparent
-                  ? BorderSide(color: prioColor.withAlpha(160), width: 1.2)
+                  ? BorderSide(
+                      color: prioColor.withAlpha(isOverdue ? 220 : 160),
+                      width: isOverdue ? 1.5 : 1.2)
                   : BorderSide.none),
         ),
         child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          horizontalTitleGap: 6,
           leading: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2403,18 +2574,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ReorderableDragStartListener(
                   index: reorderIndex,
                   child: Padding(
-                    padding: const EdgeInsets.only(left: 2, right: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(Icons.drag_indicator_rounded,
-                        size: 20, color: cs.onSurfaceVariant.withAlpha(160)),
+                        size: 18, color: cs.onSurfaceVariant.withAlpha(150)),
                   ),
                 ),
               if (selectionMode)
                 Checkbox(
+                  visualDensity: VisualDensity.compact,
                   value: isMultiSelected,
                   onChanged: (_) => _toggleTaskSelection(taskId),
                 )
               else
                 Checkbox(
+                  visualDensity: VisualDensity.compact,
                   value: isDone,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(4)),
@@ -2460,46 +2633,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             }).eq('id', taskId);
                             await supabase
                                 .from('subtasks')
-                                .update({'is_locked': true}).eq('task_id', taskId);
+                                .update({'is_locked': true})
+                                .eq('task_id', taskId);
                             await supabase
                                 .from('comments')
-                                .update({'is_locked': true}).eq('task_id', taskId);
+                                .update({'is_locked': true})
+                                .eq('task_id', taskId);
                             await supabase
                                 .from('note_history')
-                                .update({'is_locked': true}).eq('task_id', taskId);
+                                .update({'is_locked': true})
+                                .eq('task_id', taskId);
                           }
-                          await _refreshTasks();
                         }
                       : null,
                 ),
             ],
           ),
-          title: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  task['title'] as String,
-                  style: TextStyle(
-                    decoration: isDone ? TextDecoration.lineThrough : null,
-                    color: isDone ? cs.onSurfaceVariant : cs.onSurface,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (selectedListId == null && listName.isNotEmpty)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    listName,
-                    style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
-                  ),
-                ),
-            ],
+          // عنوان کار تمام‌عرض و مرتب؛ نام لیست به خط زیر منتقل شده تا در موبایل فشرده نشود
+          title: Text(
+            task['title'] as String,
+            style: TextStyle(
+              fontSize: 14,
+              decoration: isDone ? TextDecoration.lineThrough : null,
+              color: isOverdue
+                  ? Colors.red.shade900
+                  : (isDone ? cs.onSurfaceVariant : cs.onSurface),
+              fontWeight: isOverdue ? FontWeight.w600 : FontWeight.w500,
+            ),
           ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2532,32 +2692,86 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ],
-              if (assigneesLabel.isNotEmpty ||
+              if ((selectedListId == null && listName.isNotEmpty) ||
+                  assigneesLabel.isNotEmpty ||
                   dueDate.isNotEmpty ||
                   tags.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 5),
+                  padding: const EdgeInsets.only(top: 6),
                   child: Wrap(
-                    spacing: 10,
+                    spacing: 8,
                     runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (selectedListId == null && listName.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.list_alt_rounded,
+                                  size: 11, color: cs.onSurfaceVariant),
+                              const SizedBox(width: 3),
+                              Text(
+                                listName,
+                                style: TextStyle(
+                                    fontSize: 10, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (dueDate.isNotEmpty)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.calendar_today,
-                                size: 12, color: cs.onSurfaceVariant),
-                            const SizedBox(width: 3),
-                            Text(dueDate, style: const TextStyle(fontSize: 11)),
-                          ],
+                        Container(
+                          padding: isOverdue
+                              ? const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2)
+                              : EdgeInsets.zero,
+                          decoration: isOverdue
+                              ? BoxDecoration(
+                                  color: Colors.red.shade600,
+                                  borderRadius: BorderRadius.circular(6),
+                                )
+                              : null,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isOverdue
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.calendar_today,
+                                size: 12,
+                                color: isOverdue
+                                    ? Colors.white
+                                    : cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                isOverdue
+                                    ? '${tr('تاریخ‌گذشته:', 'Overdue:')} $dueDate'
+                                    : dueDate,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: isOverdue
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                  color: isOverdue ? Colors.white : null,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       if (assigneesLabel.isNotEmpty)
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.group_outlined,
+                            Icon(Icons.person_outline,
                                 size: 13, color: cs.primary),
-                            const SizedBox(width: 3),
+                            const SizedBox(width: 2),
                             Text(assigneesLabel,
                                 style: const TextStyle(fontSize: 11)),
                           ],
@@ -2577,6 +2791,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           trailing: selectionMode
               ? null
               : IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
                   icon: Icon(
                     isStarred ? Icons.star_rounded : Icons.star_border_rounded,
                     color: isStarred ? Colors.amber.shade700 : Colors.grey,
@@ -2587,7 +2804,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               .from('tasks')
                               .update({'is_starred': !isStarred})
                               .eq('id', taskId);
-                          await _refreshTasks();
                         }
                       : null,
                 ),
@@ -2597,36 +2813,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _toggleTaskSelection(taskId);
               return;
             }
-            if (isDesktop) {
-              setState(() => selectedTaskId = taskId);
-            } else {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => Scaffold(
-                    appBar:
-                        AppBar(title: Text(tr('جزئیات کار', 'Task Details'))),
-                    body: TaskDetailPanel(
-                      taskId: taskId,
-                      profilesMap: profilesMap,
-                      existingTags: allTags,
-                      canEdit: canEdit,
-                      onStorageChanged: _refreshStorage,
-                      onDeleted: () {
-                        Navigator.pop(context);
-                        _refreshTasks();
-                      },
-                    ),
-                  ),
-                ),
-              ).then((_) => _refreshTasks());
-            }
+            _openTaskById(taskId, allTags);
           },
         ),
       ),
     );
 
-    // روی دسکتاپ/وب می‌توان کارت را مستقیم روی لیست‌های منوی کناری درگ و رها کرد
     if (isDesktop && !selectionMode && canEdit) {
       return Draggable<JsonRow>(
         data: task,
@@ -2808,7 +3000,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         .length;
                     return IconButton(
                       tooltip: tr('اعلان‌ها', 'Notifications'),
-                      onPressed: _showNotificationsDialog,
+                      onPressed: () => _showNotificationsDialog(allTags),
                       icon: Badge(
                         isLabelVisible: unread > 0,
                         label: Text(toPersianDigits(unread.toString())),
