@@ -143,7 +143,12 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
       animation: appSettings,
       builder: (context, _) {
         final cs = Theme.of(context).colorScheme;
+        final screenW = MediaQuery.of(context).size.width;
+        final dialogW = screenW < 540 ? screenW - 32 : 480.0;
+
         return AlertDialog(
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
           title: Row(
             children: [
               Icon(Icons.settings_rounded, color: cs.primary),
@@ -157,7 +162,7 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
             ],
           ),
           content: SizedBox(
-            width: 480,
+            width: dialogW,
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -194,8 +199,8 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                   ),
                   const SizedBox(height: 10),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: List.generate(appPalettes.length, (i) {
                       final p = appPalettes[i];
                       final selected = appSettings.colorIndex == i;
@@ -249,15 +254,17 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                     value: appSettings.soundEnabled,
                     onChanged: (v) => appSettings.setSound(v),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
-                      const Icon(Icons.language_rounded, size: 22),
-                      const SizedBox(width: 10),
-                      Text(
-                        tr('زبان برنامه', 'Language'),
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w500),
+                      const Icon(Icons.language_rounded, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tr('زبان برنامه', 'Language'),
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ],
                   ),
@@ -276,12 +283,14 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      const Icon(Icons.format_textdirection_r_to_l, size: 22),
-                      const SizedBox(width: 10),
-                      Text(
-                        tr('جهت چیدمان صفحه', 'Page Direction'),
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w500),
+                      const Icon(Icons.format_textdirection_r_to_l, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tr('جهت چیدمان صفحه', 'Page Direction'),
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ],
                   ),
@@ -328,6 +337,7 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         title: Text(
                           '${s['device_name']}${isCurrent ? tr(' (این دستگاه)', ' (This device)') : ''}',
                           style: TextStyle(
+                            fontSize: 13,
                             decoration:
                                 revoked ? TextDecoration.lineThrough : null,
                           ),
@@ -339,7 +349,11 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         trailing: !revoked
                             ? TextButton(
                                 style: TextButton.styleFrom(
-                                    foregroundColor: Colors.red),
+                                  foregroundColor: Colors.red,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8),
+                                  minimumSize: Size.zero,
+                                ),
                                 onPressed: () async {
                                   await supabase
                                       .from('user_sessions')
@@ -419,10 +433,12 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         Icon(Icons.admin_panel_settings_rounded,
                             color: cs.error),
                         const SizedBox(width: 6),
-                        Text(
-                          tr('پنل مدیر کل شرکت', 'Company Super Admin Panel'),
-                          style: TextStyle(
-                              fontWeight: FontWeight.bold, color: cs.error),
+                        Expanded(
+                          child: Text(
+                            tr('پنل مدیر کل شرکت', 'Company Super Admin Panel'),
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, color: cs.error),
+                          ),
                         ),
                       ],
                     ),
@@ -442,7 +458,14 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: Text(
-                            '${p['full_name'] ?? 'کاربر'} (${p['email']})'),
+                          (p['full_name'] ?? 'کاربر').toString(),
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w500),
+                        ),
+                        subtitle: Text(
+                          (p['email'] ?? '').toString(),
+                          style: const TextStyle(fontSize: 11),
+                        ),
                         trailing: isMe
                             ? Chip(label: Text(tr('مدیر کل', 'Super Admin')))
                             : Switch(
@@ -462,29 +485,26 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                       );
                     }),
                     const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: transferEmailCtrl,
-                            textDirection: TextDirection.ltr,
-                            decoration: InputDecoration(
-                              hintText: tr(
-                                  'ایمیل مدیر جدید شرکت برای انتقال',
-                                  'New Super Admin email'),
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                              backgroundColor: Colors.red),
-                          onPressed: _transferSuperAdmin,
-                          child: Text(tr('انتقال مدیریت کل', 'Transfer')),
-                        ),
-                      ],
+                    TextField(
+                      controller: transferEmailCtrl,
+                      textDirection: TextDirection.ltr,
+                      decoration: InputDecoration(
+                        hintText: tr(
+                            'ایمیل مدیر جدید شرکت برای انتقال',
+                            'New Super Admin email'),
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Colors.red),
+                        onPressed: _transferSuperAdmin,
+                        child: Text(tr('انتقال مدیریت کل', 'Transfer')),
+                      ),
                     ),
                   ],
                 ],
@@ -558,11 +578,12 @@ class _TrashBinDialogState extends State<TrashBinDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
       title: Row(
         children: [
           const Icon(Icons.delete_outline_rounded, color: Colors.orange),
           const SizedBox(width: 8),
-          Text(tr('سطل زباله (۳۰ روزه)', 'Trash Bin (30 Days)')),
+          Expanded(child: Text(tr('سطل زباله (۳۰ روزه)', 'Trash Bin (30 Days)'))),
         ],
       ),
       content: SizedBox(
@@ -630,7 +651,7 @@ class _TrashBinDialogState extends State<TrashBinDialog> {
   }
 }
 
-// ابزار ورود اطلاعات از Microsoft To Do (با استخراج کامل زیروظایف، سررسید، اولویت، تگ و تکرار)
+// ابزار ورود اطلاعات از Microsoft To Do (نامحدود، ثبت دسته‌ای سریع، سازگار با ویندوز و موبایل)
 class TodoImportDialog extends StatefulWidget {
   final String currentUserEmail;
   final String currentUserName;
@@ -653,6 +674,8 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
   Set<String> selectedLists = {};
   String importMode = 'unchecked'; // unchecked, checked, both
   bool importing = false;
+  int importedCount = 0;
+  int totalToImport = 0;
   String? errorMsg;
 
   @override
@@ -687,10 +710,11 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
       return 'none';
     }
     if (raw is Map) {
-      final pType = (raw['pattern'] is Map ? raw['pattern']['type'] : raw['type'])
-              ?.toString()
-              .toLowerCase() ??
-          '';
+      final pType =
+          (raw['pattern'] is Map ? raw['pattern']['type'] : raw['type'])
+                  ?.toString()
+                  .toLowerCase() ??
+              '';
       if (pType.contains('daily')) return 'daily';
       if (pType.contains('weekly')) return 'weekly';
       if (pType.contains('monthly')) return 'monthly';
@@ -703,7 +727,8 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
     if (raw is! List) return result;
     for (final item in raw) {
       if (item is Map) {
-        final title = (item['displayName'] ?? item['title'] ?? '').toString().trim();
+        final title =
+            (item['displayName'] ?? item['title'] ?? '').toString().trim();
         if (title.isEmpty) continue;
         final done = item['isChecked'] == true || item['is_completed'] == true;
         result.add({'title': title, 'is_completed': done});
@@ -712,85 +737,116 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
     return result;
   }
 
+  List<String> _parseCsvLine(String line) {
+    final cols = <String>[];
+    final sb = StringBuffer();
+    bool inQuotes = false;
+    for (int i = 0; i < line.length; i++) {
+      final ch = line[i];
+      if (ch == '"') {
+        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          sb.write('"');
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch == ',' && !inQuotes) {
+        cols.add(sb.toString().trim());
+        sb.clear();
+      } else {
+        sb.write(ch);
+      }
+    }
+    cols.add(sb.toString().trim());
+    return cols;
+  }
+
+  JsonRow _parseTaskMap(Map t) {
+    final isImportant = t['importance']?.toString().toLowerCase() == 'high' ||
+        t['is_starred'] == true;
+    final rawPriority = t['priority']?.toString().toLowerCase();
+    final priority = isImportant
+        ? 'urgent'
+        : (rawPriority == 'urgent' || rawPriority == 'medium'
+            ? rawPriority!
+            : 'normal');
+    final rawTags = (t['categories'] is List)
+        ? t['categories'] as List
+        : ((t['tags'] is List) ? t['tags'] as List : []);
+    final tags = rawTags
+        .map((e) => e.toString().trim().replaceAll('#', ''))
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    return {
+      'title': (t['title'] ?? t['subject'] ?? '').toString().trim(),
+      'is_completed':
+          t['status']?.toString().toLowerCase() == 'completed' ||
+              t['is_completed'] == true,
+      'notes': (t['body'] is Map ? t['body']['content'] : t['notes'])
+              ?.toString()
+              .trim() ??
+          '',
+      'due_date': _normalizeDueDate(t['dueDateTime'] ?? t['due_date']),
+      'is_starred': isImportant,
+      'priority': priority,
+      'tags': tags,
+      'recurrence': _normalizeRecurrence(t['recurrence']),
+      'subtasks': _extractSubtasks(t['checklistItems'] ?? t['subtasks']),
+    };
+  }
+
   Future<void> _pickFile() async {
     setState(() => errorMsg = null);
-    if (emailCheckCtrl.text.trim().toLowerCase() !=
-        widget.currentUserEmail.toLowerCase()) {
-      setState(() {
-        errorMsg = tr(
-          'ایمیل اکانت To Do باید دقیقاً با ایمیل حساب فعلی شما یکسان باشد.',
-          'Microsoft To Do email must match your current account email.',
-        );
-      });
-      return;
-    }
-
     final file = await openFile();
     if (file == null) return;
     try {
-      final content = utf8.decode(await file.readAsBytes());
+      final bytes = await file.readAsBytes();
+      var content = utf8.decode(bytes, allowMalformed: true);
+      if (content.startsWith('\uFEFF')) {
+        content = content.substring(1);
+      }
+      content = content.trim();
       final Map<String, List<JsonRow>> grouped = {};
 
-      if (content.trim().startsWith('{') || content.trim().startsWith('[')) {
+      if (content.startsWith('{') || content.startsWith('[')) {
         final decoded = jsonDecode(content);
-        if (decoded is Map && decoded['email'] != null) {
-          final fileMail = decoded['email'].toString().trim().toLowerCase();
-          if (fileMail != widget.currentUserEmail.toLowerCase()) {
-            setState(() {
-              errorMsg = tr(
-                'ایمیل ثبت‌شده داخل فایل ($fileMail) با ایمیل اکانت شما یکسان نیست.',
-                'Email in file ($fileMail) does not match your account.',
-              );
-            });
-            return;
+        List rawLists = [];
+        if (decoded is Map) {
+          if (decoded['lists'] is List) {
+            rawLists = decoded['lists'] as List;
+          } else if (decoded['value'] is List) {
+            rawLists = decoded['value'] as List;
+          } else if (decoded['tasks'] is List) {
+            rawLists = [
+              {'displayName': 'لیست To Do', 'tasks': decoded['tasks']}
+            ];
           }
+        } else if (decoded is List) {
+          rawLists = decoded;
         }
-        final rawLists = (decoded is Map && decoded['lists'] is List)
-            ? decoded['lists'] as List
-            : (decoded is List ? decoded : []);
+
         for (final item in rawLists) {
           if (item is Map) {
-            final lName =
-                (item['displayName'] ?? item['title'] ?? 'لیست To Do')
-                    .toString();
-            final tasks = (item['tasks'] is List) ? item['tasks'] as List : [];
-            grouped.putIfAbsent(lName, () => []);
-            for (final t in tasks) {
-              if (t is Map) {
-                final isImportant =
-                    t['importance']?.toString().toLowerCase() == 'high' ||
-                        t['is_starred'] == true;
-                final rawPriority = t['priority']?.toString().toLowerCase();
-                final priority = isImportant
-                    ? 'urgent'
-                    : (rawPriority == 'urgent' || rawPriority == 'medium'
-                        ? rawPriority!
-                        : 'normal');
-                final rawTags = (t['categories'] is List)
-                    ? t['categories'] as List
-                    : ((t['tags'] is List) ? t['tags'] as List : []);
-                final tags = rawTags
-                    .map((e) => e.toString().trim().replaceAll('#', ''))
-                    .where((e) => e.isNotEmpty)
-                    .toList();
-
-                grouped[lName]!.add({
-                  'title': (t['title'] ?? '').toString().trim(),
-                  'is_completed': t['status'] == 'completed' ||
-                      t['is_completed'] == true,
-                  'notes': (t['body'] is Map
-                          ? t['body']['content']
-                          : t['notes'])
-                      ?.toString()
-                      .trim() ??
-                      '',
-                  'due_date': _normalizeDueDate(t['dueDateTime'] ?? t['due_date']),
-                  'is_starred': isImportant,
-                  'priority': priority,
-                  'tags': tags,
-                  'recurrence': _normalizeRecurrence(t['recurrence']),
-                  'subtasks': _extractSubtasks(t['checklistItems'] ?? t['subtasks']),
-                });
+            if (item['tasks'] is List) {
+              final lName =
+                  (item['displayName'] ?? item['title'] ?? 'لیست To Do')
+                      .toString()
+                      .trim();
+              final tasks = item['tasks'] as List;
+              grouped.putIfAbsent(lName.isEmpty ? 'لیست To Do' : lName, () => []);
+              for (final t in tasks) {
+                if (t is Map) {
+                  final parsed = _parseTaskMap(t);
+                  if ((parsed['title'] as String).isNotEmpty) {
+                    grouped[lName.isEmpty ? 'لیست To Do' : lName]!.add(parsed);
+                  }
+                }
+              }
+            } else if (item['title'] != null || item['subject'] != null) {
+              final parsed = _parseTaskMap(item);
+              if ((parsed['title'] as String).isNotEmpty) {
+                grouped.putIfAbsent('لیست To Do', () => []).add(parsed);
               }
             }
           }
@@ -798,19 +854,18 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
       } else {
         final lines = const LineSplitter().convert(content);
         for (int i = 1; i < lines.length; i++) {
-          final cols = lines[i].split(',');
+          if (lines[i].trim().isEmpty) continue;
+          final cols = _parseCsvLine(lines[i]);
           if (cols.length < 2) continue;
-          final lName = cols[0].replaceAll('"', '').trim();
-          final tTitle = cols[1].replaceAll('"', '').trim();
-          final done = cols.length > 2 &&
-              ['true', '1', 'completed', 'yes']
-                  .contains(cols[2].replaceAll('"', '').trim().toLowerCase());
-          final notes = cols.length > 3 ? cols[3].replaceAll('"', '').trim() : '';
-          final due = cols.length > 4
-              ? _normalizeDueDate(cols[4].replaceAll('"', '').trim())
-              : null;
+          final lName = cols[0].isEmpty ? 'To Do' : cols[0];
+          final tTitle = cols[1];
           if (tTitle.isEmpty) continue;
-          grouped.putIfAbsent(lName.isEmpty ? 'To Do' : lName, () => []).add({
+          final done = cols.length > 2 &&
+              ['true', '1', 'completed', 'yes', 'done']
+                  .contains(cols[2].toLowerCase());
+          final notes = cols.length > 3 ? cols[3] : '';
+          final due = cols.length > 4 ? _normalizeDueDate(cols[4]) : null;
+          grouped.putIfAbsent(lName, () => []).add({
             'title': tTitle,
             'is_completed': done,
             'notes': notes,
@@ -827,7 +882,7 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
       if (grouped.isEmpty) {
         setState(() {
           errorMsg = tr(
-            'لیستی در فایل انتخاب‌شده شناسایی نشد. از فایل خروجی JSON یا CSV استفاده کنید.',
+            'لیستی در فایل انتخاب‌شده شناسایی نشد. مطمئن شوید فایل خروجی JSON (از Graph Explorer) یا CSV معتبر است.',
             'No lists found in the selected JSON/CSV file.',
           );
         });
@@ -845,9 +900,28 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
 
   Future<void> _doImport() async {
     if (selectedLists.isEmpty) return;
-    setState(() => importing = true);
+
+    int total = 0;
+    for (final listName in selectedLists) {
+      for (final t in (parsedLists[listName] ?? [])) {
+        final done = t['is_completed'] == true;
+        if (importMode == 'unchecked' && done) continue;
+        if (importMode == 'checked' && !done) continue;
+        if ((t['title'] ?? '').toString().isNotEmpty) total++;
+      }
+    }
+
+    setState(() {
+      importing = true;
+      importedCount = 0;
+      totalToImport = total;
+      errorMsg = null;
+    });
+
     try {
       final uid = supabase.auth.currentUser!.id;
+      const chunkSize = 80;
+
       for (final listName in selectedLists) {
         final created = await supabase
             .from('lists')
@@ -860,77 +934,116 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
             .single();
         final newListId = created['id'] as String;
 
-        final tasks = parsedLists[listName] ?? [];
-        for (final t in tasks) {
+        final validTasks = (parsedLists[listName] ?? []).where((t) {
           final title = (t['title'] ?? '').toString();
-          if (title.isEmpty) continue;
+          if (title.isEmpty) return false;
           final done = t['is_completed'] == true;
-          if (importMode == 'unchecked' && done) continue;
-          if (importMode == 'checked' && !done) continue;
+          if (importMode == 'unchecked' && done) return false;
+          if (importMode == 'checked' && !done) return false;
+          return true;
+        }).toList();
 
-          final notes = (t['notes'] ?? '').toString();
-          final insertedTask = await supabase
+        for (int i = 0; i < validTasks.length; i += chunkSize) {
+          final end = (i + chunkSize > validTasks.length)
+              ? validTasks.length
+              : i + chunkSize;
+          final batch = validTasks.sublist(i, end);
+
+          final taskPayloads = batch.map((t) {
+            return {
+              'list_id': newListId,
+              'title': t['title'],
+              'notes': (t['notes'] ?? '').toString(),
+              'is_completed': t['is_completed'] == true,
+              'due_date': t['due_date'],
+              'is_starred': t['is_starred'] == true,
+              'priority': t['priority'] ?? 'normal',
+              'tags': t['tags'] ?? [],
+              'recurrence': t['recurrence'] ?? 'none',
+              'created_by': uid,
+              'created_by_name': widget.currentUserName,
+            };
+          }).toList();
+
+          final insertedTasks = await supabase
               .from('tasks')
-              .insert({
-                'list_id': newListId,
-                'title': title,
-                'notes': notes,
-                'is_completed': done,
-                'due_date': t['due_date'],
-                'is_starred': t['is_starred'] == true,
-                'priority': t['priority'] ?? 'normal',
-                'tags': t['tags'] ?? [],
-                'recurrence': t['recurrence'] ?? 'none',
-                'created_by': uid,
-                'created_by_name': widget.currentUserName,
-              })
-              .select('id')
-              .single();
+              .insert(taskPayloads)
+              .select('id');
 
-          final newTaskId = insertedTask['id'] as String;
+          final notePayloads = >[];
+          final subPayloads = >[];
 
-          if (notes.isNotEmpty) {
-            await supabase.from('note_history').insert({
-              'task_id': newTaskId,
-              'content': notes,
-              'author_id': uid,
-              'author_name': widget.currentUserName,
-              'action': 'created',
-            });
-          }
-
-          final subs = (t['subtasks'] as List?) ?? [];
-          for (final s in subs) {
-            if (s is Map) {
-              await supabase.from('subtasks').insert({
+          for (int j = 0; j < insertedTasks.length && j < batch.length; j++) {
+            final newTaskId = insertedTasks[j]['id'] as String;
+            final orig = batch[j];
+            final notes = (orig['notes'] ?? '').toString();
+            if (notes.isNotEmpty) {
+              notePayloads.add({
                 'task_id': newTaskId,
-                'title': s['title'],
-                'is_completed': s['is_completed'] == true,
+                'content': notes,
+                'author_id': uid,
+                'author_name': widget.currentUserName,
+                'action': 'created',
               });
             }
+            final subs = (orig['subtasks'] as List?) ?? [];
+            for (final s in subs) {
+              if (s is Map && (s['title'] ?? '').toString().isNotEmpty) {
+                subPayloads.add({
+                  'task_id': newTaskId,
+                  'title': s['title'],
+                  'is_completed': s['is_completed'] == true,
+                });
+              }
+            }
+          }
+
+          if (notePayloads.isNotEmpty) {
+            await supabase.from('note_history').insert(notePayloads);
+          }
+          if (subPayloads.isNotEmpty) {
+            for (int k = 0; k < subPayloads.length; k += 150) {
+              final sEnd = (k + 150 > subPayloads.length)
+                  ? subPayloads.length
+                  : k + 150;
+              await supabase
+                  .from('subtasks')
+                  .insert(subPayloads.sublist(k, sEnd));
+            }
+          }
+
+          if (mounted) {
+            setState(() => importedCount += batch.length);
           }
         }
       }
+
       widget.onImported();
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(tr('اطلاعات با تمام جزئیات وارد شد.', 'Full import completed.')),
+            content: Text(tr(
+              '${toPersianDigits(importedCount.toString())} کار با تمام جزئیات وارد شد.',
+              'Imported $importedCount tasks successfully.',
+            )),
           ),
         );
       }
     } catch (e) {
-      setState(() {
-        importing = false;
-        errorMsg = '$e';
-      });
+      if (mounted) {
+        setState(() {
+          importing = false;
+          errorMsg = '$e';
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
       title: Text(tr('ورود اطلاعات از Microsoft To Do', 'Import from Microsoft To Do')),
       content: SizedBox(
         width: 440,
@@ -939,26 +1052,30 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextField(
-                controller: emailCheckCtrl,
-                textDirection: TextDirection.ltr,
-                decoration: InputDecoration(
-                  labelText: tr('تأیید ایمیل یکسان اکانت To Do', 'Confirm matching To Do email'),
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
               FilledButton.tonalIcon(
-                onPressed: _pickFile,
+                onPressed: importing ? null : _pickFile,
                 icon: const Icon(Icons.upload_file_rounded),
                 label: Text(tr('انتخاب فایل خروجی To Do (JSON یا CSV)', 'Select To Do JSON/CSV file')),
               ),
+              if (importing) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  value: totalToImport > 0 ? importedCount / totalToImport : null,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  tr(
+                    'در حال انتقال: ${toPersianDigits(importedCount.toString())} از ${toPersianDigits(totalToImport.toString())} کار...',
+                    'Importing $importedCount of $totalToImport tasks...',
+                  ),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
               if (errorMsg != null) ...[
                 const SizedBox(height: 8),
                 Text(errorMsg!, style: const TextStyle(color: Colors.red, fontSize: 12)),
               ],
-              if (parsedLists.isNotEmpty) ...[
+              if (parsedLists.isNotEmpty && !importing) ...[
                 const Divider(height: 24),
                 Text(
                   tr('کدام لیست‌ها وارد شوند؟', 'Which lists to import?'),
@@ -1015,7 +1132,7 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: importing ? null : () => Navigator.pop(context),
           child: Text(tr('انصراف', 'Cancel')),
         ),
         if (parsedLists.isNotEmpty)
@@ -1069,13 +1186,22 @@ Future<void> showBackupRestoreDialog(
     for (final l in lists) {
       await supabase.from('lists').upsert(Map<String, dynamic>.from(l));
     }
-    for (final t in tasks) {
-      final row = Map<String, dynamic>.from(t);
-      row['deleted_at'] = null;
-      await supabase.from('tasks').upsert(row);
+    for (int i = 0; i < tasks.length; i += 100) {
+      final end = (i + 100 > tasks.length) ? tasks.length : i + 100;
+      final chunk = tasks.sublist(i, end).map((t) {
+        final row = Map<String, dynamic>.from(t);
+        row['deleted_at'] = null;
+        return row;
+      }).toList();
+      await supabase.from('tasks').upsert(chunk);
     }
-    for (final s in subtasks) {
-      await supabase.from('subtasks').upsert(Map<String, dynamic>.from(s));
+    for (int i = 0; i < subtasks.length; i += 150) {
+      final end = (i + 150 > subtasks.length) ? subtasks.length : i + 150;
+      final chunk = subtasks
+          .sublist(i, end)
+          .map((s) => Map<String, dynamic>.from(s))
+          .toList();
+      await supabase.from('subtasks').upsert(chunk);
     }
     onRestored();
     if (context.mounted) {
