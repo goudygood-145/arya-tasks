@@ -21,8 +21,9 @@ class UserSettingsDialog extends StatefulWidget {
 
 class _UserSettingsDialogState extends State<UserSettingsDialog> {
   late TextEditingController nameCtrl;
+  late TextEditingController usernameCtrl;
   final transferEmailCtrl = TextEditingController();
-  bool savingName = false;
+  bool savingProfile = false;
   String? currentSessionId;
   List<JsonRow> sessions = [];
   bool loadingSessions = true;
@@ -37,12 +38,16 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
     nameCtrl = TextEditingController(
       text: (myProfile?['full_name'] as String?) ?? '',
     );
+    usernameCtrl = TextEditingController(
+      text: (myProfile?['username'] as String?) ?? '',
+    );
     _loadSessions();
   }
 
   @override
   void dispose() {
     nameCtrl.dispose();
+    usernameCtrl.dispose();
     transferEmailCtrl.dispose();
     super.dispose();
   }
@@ -67,28 +72,61 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
     }
   }
 
-  Future<void> _saveName() async {
+  Future<void> _saveProfile() async {
     final newName = nameCtrl.text.trim();
-    if (newName.isEmpty) return;
-    setState(() => savingName = true);
+    final newUsername = usernameCtrl.text.trim().toLowerCase();
+
+    if (newName.isEmpty) {
+      _showMsg(tr('نام نمایشی نمی‌تواند خالی باشد.', 'Name cannot be empty.'));
+      return;
+    }
+    if (!RegExp(r'^[a-z0-9_]{3,24}$').hasMatch(newUsername)) {
+      _showMsg(tr(
+        'آی‌دی باید بین ۳ تا ۲۴ کاراکتر و فقط شامل حروف انگلیسی، عدد و خط زیر (_) باشد.',
+        'ID must be 3-24 chars (a-z, 0-9, _).',
+      ));
+      return;
+    }
+
+    setState(() => savingProfile = true);
     try {
-      await supabase
-          .from('profiles')
-          .update({'full_name': newName}).eq('id', uid);
-      widget.onProfileUpdated();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr('نام کاربری به‌روزرسانی شد.', 'Name updated.'))),
-        );
+      final available = await supabase.rpc(
+        'is_username_available',
+        params: {'check_username': newUsername},
+      );
+      if (available != true) {
+        _showMsg(tr(
+          'این آی‌دی قبلاً توسط کاربر دیگری ثبت شده است. لطفاً آی‌دی دیگری انتخاب کنید.',
+          'This ID is already taken. Please choose another one.',
+        ));
+        return;
       }
+
+      await supabase.from('profiles').update({
+        'full_name': newName,
+        'username': newUsername,
+      }).eq('id', uid);
+
+      widget.onProfileUpdated();
+      _showMsg(tr('نام و آی‌دی کاربری به‌روزرسانی شد.', 'Profile updated.'));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+      final msg = e.toString().toLowerCase();
+      if (msg.contains('unique') || msg.contains('duplicate')) {
+        _showMsg(tr(
+          'این آی‌دی تکراری است و قبلاً ثبت شده است.',
+          'This ID is already taken.',
+        ));
+      } else {
+        _showMsg('$e');
       }
     } finally {
-      if (mounted) setState(() => savingName = false);
+      if (mounted) setState(() => savingProfile = false);
     }
+  }
+
+  void _showMsg(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _transferSuperAdmin() async {
@@ -123,17 +161,10 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
       widget.onProfileUpdated();
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tr('مدیریت کل با موفقیت منتقل شد.', 'Super Admin transferred.')),
-          ),
-        );
+        _showMsg(tr('مدیریت کل با موفقیت منتقل شد.', 'Super Admin transferred.'));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
-      }
+      _showMsg('$e');
     }
   }
 
@@ -172,25 +203,40 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                     tr('پروفایل کاربری', 'User Profile'),
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: nameCtrl,
-                          decoration: InputDecoration(
-                            labelText: tr('نام نمایشی', 'Display Name'),
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: InputDecoration(
+                      labelText: tr('نام نمایشی', 'Display Name'),
+                      prefixIcon: const Icon(Icons.person_outline, size: 20),
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: usernameCtrl,
+                    textDirection: TextDirection.ltr,
+                    decoration: InputDecoration(
+                      labelText: tr('آی‌دی یکتا (برای منشن)', 'Unique ID'),
+                      prefixText: '@',
+                      helperText: tr(
+                        'فقط حروف انگلیسی، عدد و _ (غیرتکراری)',
+                        'Letters, numbers, and _ only (unique)',
                       ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: savingName ? null : _saveName,
-                        child: Text(tr('ذخیره', 'Save')),
-                      ),
-                    ],
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: savingProfile ? null : _saveProfile,
+                      child: Text(savingProfile
+                          ? tr('در حال ذخیره...', 'Saving...')
+                          : tr('ذخیره نام و آی‌دی', 'Save Profile')),
+                    ),
                   ),
                   const Divider(height: 28),
                   Text(
@@ -249,7 +295,7 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(tr('صدای تیک زدن کارها', 'Task Completion Sound')),
+                    title: Text(tr('صدای تیک و اعلان‌ها', 'Sounds & Alerts')),
                     secondary: const Icon(Icons.volume_up_outlined),
                     value: appSettings.soundEnabled,
                     onChanged: (v) => appSettings.setSound(v),
@@ -454,11 +500,12 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                     ...widget.profilesMap.values.map((p) {
                       final active = p['is_active'] != false;
                       final isMe = p['id'] == uid;
+                      final uname = (p['username'] ?? '').toString();
                       return ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: Text(
-                          (p['full_name'] ?? 'کاربر').toString(),
+                          '${p['full_name'] ?? 'کاربر'}${uname.isNotEmpty ? ' (@$uname)' : ''}',
                           style: const TextStyle(
                               fontSize: 13, fontWeight: FontWeight.w500),
                         ),
@@ -669,26 +716,13 @@ class TodoImportDialog extends StatefulWidget {
 }
 
 class _TodoImportDialogState extends State<TodoImportDialog> {
-  final emailCheckCtrl = TextEditingController();
   Map<String, List<JsonRow>> parsedLists = {};
   Set<String> selectedLists = {};
-  String importMode = 'unchecked'; // unchecked, checked, both
+  String importMode = 'unchecked';
   bool importing = false;
   int importedCount = 0;
   int totalToImport = 0;
   String? errorMsg;
-
-  @override
-  void initState() {
-    super.initState();
-    emailCheckCtrl.text = widget.currentUserEmail;
-  }
-
-  @override
-  void dispose() {
-    emailCheckCtrl.dispose();
-    super.dispose();
-  }
 
   String? _normalizeDueDate(dynamic raw) {
     String? str;
