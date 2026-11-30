@@ -604,7 +604,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           'مسئول زیروظیفه «$newTitle» را به $targetName تغییر داد');
       if (newAssignee != null) {
         await sendAppNotification(
-          targetUserId: newAssignee,
+          targetUserId: newAssignee!,
           title: tr('زیروظیفه به شما واگذار شد', 'Subtask assigned to you'),
           body: '${task['title']} ← $newTitle',
           taskId: widget.taskId,
