@@ -1004,8 +1004,8 @@ class _TodoImportDialogState extends State<TodoImportDialog> {
               .insert(taskPayloads)
               .select('id');
 
-          final notePayloads = >[];
-          final subPayloads = >[];
+          final notePayloads = [];
+          final subPayloads = [];
 
           for (int j = 0; j < insertedTasks.length && j < batch.length; j++) {
             final newTaskId = insertedTasks[j]['id'] as String;
