@@ -370,9 +370,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool showSearch = false;
   String get sortBy => appSettings.sortBy;
 
+  // انتخاب چندتایی کارها
   bool selectionMode = false;
   final Set<String> selectedTaskIds = {};
   List<String> _manualOrderIds = [];
+
+  // انتخاب چندتایی لیست‌ها
+  bool listSelectionMode = false;
+  final Set<String> selectedListIds = {};
 
   bool loadingLists = true;
   int totalStorageUsedBytes = 0;
@@ -400,7 +405,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _isOwnerOfList(String listId) {
     if (isSuperAdmin) return true;
-    return myListRoles[listId] == 'owner';
+    if (myListRoles[listId] == 'owner') return true;
+    final match = lists.where((l) => l['id'] == listId).firstOrNull;
+    return match != null && match['owner_id'] == currentUserId;
   }
 
   void _onSettingsChanged() {
@@ -462,7 +469,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _loadInitialData(silent: true);
     if (!mounted) return;
 
-    final title = (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString();
+    final title =
+        (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString();
     final body = (notif['body'] ?? '').toString();
     final lid = notif['list_id'] as String?;
     final tid = notif['task_id'] as String?;
@@ -704,6 +712,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             !lists.any((l) => l['id'] == quickAddTargetListId)) {
           quickAddTargetListId = null;
         }
+        selectedListIds.removeWhere((id) => !lists.any((l) => l['id'] == id));
+        if (selectedListIds.isEmpty) listSelectionMode = false;
         loadingLists = false;
       });
 
@@ -742,6 +752,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selectedTaskIds.clear();
     });
     if (listId != null) _loadMembers(listId);
+  }
+
+  void _toggleListSelection(String listId) {
+    setState(() {
+      if (selectedListIds.contains(listId)) {
+        selectedListIds.remove(listId);
+        if (selectedListIds.isEmpty) listSelectionMode = false;
+      } else {
+        listSelectionMode = true;
+        selectedListIds.add(listId);
+      }
+    });
+  }
+
+  void _exitListSelectionMode() {
+    setState(() {
+      listSelectionMode = false;
+      selectedListIds.clear();
+    });
   }
 
   void _openTaskById(String taskId, List<String> allTags) {
@@ -1161,46 +1190,150 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _deleteList(JsonRow list) async {
-    final confirm = await showDialog<bool>(
+  // حذف هوشمند یک یا چند لیست (با سوال برای وضعیت تسک‌های داخل لیست و حذف فوری بدون رفرش)
+  Future<void> _deleteListsFlow(List<JsonRow> targetLists) async {
+    final deletable =
+        targetLists.where((l) => _isOwnerOfList(l['id'] as String)).toList();
+    if (deletable.isEmpty) {
+      _showMsg(tr('فقط مدیر اصلی لیست یا مدیر کل می‌تواند لیست را حذف کند.',
+          'Only list owner or Super Admin can delete lists.'));
+      return;
+    }
+
+    final targetIds = deletable.map((l) => l['id'] as String).toList();
+    final activeTasksCount = _allTasks
+        .where((t) =>
+            t['deleted_at'] == null && targetIds.contains(t['list_id']))
+        .length;
+
+    bool deleteTasks = false;
+    final isSingle = deletable.length == 1;
+    final headerTitle = isSingle
+        ? tr('حذف لیست «${deletable.first['title']}»',
+            'Delete "${deletable.first['title']}"')
+        : tr(
+            'حذف ${toPersianDigits(deletable.length.toString())} لیست انتخاب‌شده',
+            'Delete ${deletable.length} Selected Lists',
+          );
+
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(tr('حذف لیست', 'Delete List')),
-        content: Text(
-          tr(
-            'آیا از حذف لیست «${list['title']}» مطمئن هستید؟',
-            'Delete list "${list['title']}"?',
-          ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(headerTitle),
+          content: activeTasksCount == 0
+              ? Text(tr(
+                  'آیا از حذف این مورد مطمئن هستید؟',
+                  'Are you sure you want to delete?',
+                ))
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr(
+                        '${toPersianDigits(activeTasksCount.toString())} کار داخل این لیست${isSingle ? '' : '‌ها'} وجود دارد. با کارهای داخل آن چه کار کنیم؟',
+                        'There are $activeTasksCount tasks inside. What should happen to them?',
+                      ),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 12),
+                    RadioListTile<bool>(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(tr(
+                        'فقط لیست پاک شود و کارها به «همه کارها» (بدون لیست) منتقل شوند',
+                        'Delete list only; keep tasks in All Tasks (no list)',
+                      )),
+                      value: false,
+                      groupValue: deleteTasks,
+                      onChanged: (v) => setD(() => deleteTasks = v!),
+                    ),
+                    RadioListTile<bool>(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        tr(
+                          'لیست همراه با تمام کارهای داخل آن حذف شود (انتقال به سطل زباله)',
+                          'Delete list AND move all its tasks to Trash',
+                        ),
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                      value: true,
+                      groupValue: deleteTasks,
+                      onChanged: (v) => setD(() => deleteTasks = v!),
+                    ),
+                  ],
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('انصراف', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('تأیید و حذف', 'Delete')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(tr('خیر', 'No')),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(tr('حذف', 'Delete')),
-          ),
-        ],
       ),
     );
-    if (confirm != true) return;
+
+    if (confirmed != true) return;
+
     try {
-      final listTasks =
-          await supabase.from('tasks').select('id').eq('list_id', list['id']);
-      for (final t in listTasks) {
-        await deleteStorageFilesForTask(t['id'] as String);
+      final deletedCount = await supabase.rpc('delete_lists_smart', params: {
+        'target_list_ids': targetIds,
+        'delete_tasks': deleteTasks,
+      });
+
+      final countNum = (deletedCount as num?)?.toInt() ?? 0;
+      if (countNum <= 0) {
+        _showMsg(tr(
+          'حذف انجام نشد. مطمئن شوید کد SQL مرحله ۱ را در Supabase اجرا کرده‌اید.',
+          'Delete failed. Ensure SQL setup is executed.',
+        ));
+        return;
       }
-      await supabase.from('lists').delete().eq('id', list['id']);
-      if (selectedListId == list['id']) {
-        selectedListId = null;
-        selectedTaskId = null;
+
+      if (mounted) {
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        setState(() {
+          lists.removeWhere((l) => targetIds.contains(l['id']));
+          for (final id in targetIds) {
+            myListRoles.remove(id);
+          }
+          if (selectedListId != null && targetIds.contains(selectedListId)) {
+            selectedListId = null;
+            selectedTaskId = null;
+          }
+          if (quickAddTargetListId != null &&
+              targetIds.contains(quickAddTargetListId)) {
+            quickAddTargetListId = null;
+          }
+          for (final t in _allTasks) {
+            if (targetIds.contains(t['list_id'])) {
+              t['list_id'] = null;
+              if (deleteTasks) {
+                t['deleted_at'] ??= nowIso;
+              }
+            }
+          }
+          listSelectionMode = false;
+          selectedListIds.clear();
+        });
       }
-      await _loadInitialData();
+
+      _showMsg(
+        deleteTasks
+            ? tr('لیست و کارهای داخل آن حذف شدند.', 'List and its tasks deleted.')
+            : tr('لیست حذف شد و کارهای آن به «همه کارها» منتقل شدند.',
+                'List deleted; tasks moved to All Tasks.'),
+      );
       await _refreshStorage();
     } catch (e) {
-      _showMsg(tr('فقط مدیر اصلی لیست می‌تواند آن را حذف کند.', 'Owner only.'));
+      _showMsg('${tr('خطا در حذف لیست:', 'Delete error:')} $e');
     }
   }
 
@@ -1214,7 +1347,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .toList();
     if (!mounted) return;
     if (candidates.isEmpty) {
-      _showMsg(tr('ابتدا همکار دیگری را به این لیست اضافه کنید.', 'Add another member first.'));
+      _showMsg(tr('ابتدا همکار دیگری را به این لیست اضافه کنید.',
+          'Add another member first.'));
       return;
     }
 
@@ -1264,7 +1398,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _cleanupCompletedFilesForList(JsonRow list) async {
     final files = await supabase
         .from('task_attachments')
-        .select('id, file_name, file_path, file_size, tasks!inner(list_id, is_completed)')
+        .select(
+            'id, file_name, file_path, file_size, tasks!inner(list_id, is_completed)')
         .eq('tasks.list_id', list['id'])
         .eq('tasks.is_completed', true);
     final items = List<JsonRow>.from(files);
@@ -1279,7 +1414,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('پاکسازی فایل‌های کارهای تیک‌خورده', 'Cleanup Completed Files')),
+        title: Text(
+            tr('پاکسازی فایل‌های کارهای تیک‌خورده', 'Cleanup Completed Files')),
         content: Text(
           tr(
             '${toPersianDigits(items.length.toString())} فایل (مجموعاً ${formatBytes(totalSize)}) در کارهای تیک‌خورده لیست «${list['title']}» پاک شوند؟',
@@ -1323,7 +1459,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               DropdownButtonFormField<String?>(
-                value: appSettings.personalFolders.contains(folder) ? folder : null,
+                value: appSettings.personalFolders.contains(folder)
+                    ? folder
+                    : null,
                 decoration: InputDecoration(
                   labelText: tr('انتخاب فولدر شخصی', 'Personal Folder'),
                   border: const OutlineInputBorder(),
@@ -1394,6 +1532,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       position: RelativeRect.fromLTRB(pos.dx, pos.dy, pos.dx + 1, pos.dy + 1),
       items: [
         PopupMenuItem(
+          value: 'select',
+          child: ListTile(
+            dense: true,
+            leading: const Icon(Icons.checklist_rtl_rounded),
+            title: Text(tr('انتخاب چندتایی لیست‌ها', 'Select Multiple Lists')),
+          ),
+        ),
+        PopupMenuItem(
           value: 'copy',
           child: ListTile(
             dense: true,
@@ -1448,11 +1594,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ],
     );
 
+    if (selected == 'select') _toggleListSelection(lid);
     if (selected == 'copy') await _copyListDialog(list);
     if (selected == 'personal') await _customizeListPersonalDialog(list);
     if (selected == 'transfer') await _transferListOwnerDialog(list);
     if (selected == 'cleanup') await _cleanupCompletedFilesForList(list);
-    if (selected == 'delete') await _deleteList(list);
+    if (selected == 'delete') await _deleteListsFlow([list]);
     if (selected == 'csv' && mounted) {
       final listTasks =
           allActiveTasks.where((t) => t['list_id'] == lid).toList();
@@ -1646,8 +1793,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       const SizedBox(width: 8),
                       FilledButton(
                         onPressed: () async {
-                          final query =
-                              emailCtrl.text.trim().toLowerCase().replaceFirst('@', '');
+                          final query = emailCtrl.text
+                              .trim()
+                              .toLowerCase()
+                              .replaceFirst('@', '');
                           if (query.isEmpty) return;
                           try {
                             final user = query.contains('@')
@@ -1662,7 +1811,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     .ilike('username', query)
                                     .maybeSingle();
                             if (user == null) {
-                              _showMsg(tr('کاربری با این ایمیل یا آی‌دی ثبت‌نام نکرده است.',
+                              _showMsg(tr(
+                                  'کاربری با این ایمیل یا آی‌دی ثبت‌نام نکرده است.',
                                   'User not found.'));
                               return;
                             }
@@ -1681,7 +1831,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             await _loadMembers(selectedListId!);
                             setD(() {});
                           } catch (_) {
-                            _showMsg(tr('این کاربر قبلاً عضو لیست است.', 'Already a member.'));
+                            _showMsg(tr('این کاربر قبلاً عضو لیست است.',
+                                'Already a member.'));
                           }
                         },
                         child: Text(tr('افزودن', 'Add')),
@@ -2035,7 +2186,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     Widget buildListRow(JsonRow list) {
       final lid = list['id'] as String;
-      final isSel = selectedListId == lid;
+      final isSel = !listSelectionMode && selectedListId == lid;
+      final isChecked = listSelectionMode && selectedListIds.contains(lid);
       final openInList = openTasks.where((t) => t['list_id'] == lid).length;
       final customColorVal = appSettings.listColors[lid];
       final iconColor =
@@ -2043,7 +2195,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       return DragTarget<JsonRow>(
         onWillAcceptWithDetails: (details) =>
-            _canEditList(lid) && details.data['list_id'] != lid,
+            !listSelectionMode &&
+            _canEditList(lid) &&
+            details.data['list_id'] != lid,
         onAcceptWithDetails: (details) async {
           final task = details.data;
           await supabase
@@ -2064,47 +2218,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               decoration: BoxDecoration(
                 color: isHovering
                     ? cs.primary.withAlpha(45)
-                    : (isSel ? cs.primaryContainer : Colors.transparent),
+                    : (isChecked
+                        ? cs.secondaryContainer
+                        : (isSel ? cs.primaryContainer : Colors.transparent)),
                 borderRadius: BorderRadius.circular(10),
-                border: isHovering
+                border: (isHovering || isChecked)
                     ? Border.all(color: cs.primary, width: 1.5)
                     : null,
               ),
               child: ListTile(
                 dense: true,
-                leading:
-                    Icon(Icons.list_alt_rounded, color: iconColor, size: 20),
+                leading: listSelectionMode
+                    ? Checkbox(
+                        visualDensity: VisualDensity.compact,
+                        value: isChecked,
+                        onChanged: (_) => _toggleListSelection(lid),
+                      )
+                    : Icon(Icons.list_alt_rounded, color: iconColor, size: 20),
                 title: Text(
                   list['title'] as String,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isSel ? cs.onPrimaryContainer : cs.onSurface,
-                    fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                    fontWeight:
+                        (isSel || isChecked) ? FontWeight.bold : FontWeight.normal,
                   ),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (openInList > 0)
-                      Text(
-                        toPersianDigits(openInList.toString()),
-                        style:
-                            TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                trailing: listSelectionMode
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (openInList > 0)
+                            Text(
+                              toPersianDigits(openInList.toString()),
+                              style: TextStyle(
+                                  fontSize: 12, color: cs.onSurfaceVariant),
+                            ),
+                          IconButton(
+                            icon: Icon(Icons.more_vert,
+                                size: 16, color: cs.onSurfaceVariant),
+                            onPressed: () {
+                              final box =
+                                  context.findRenderObject() as RenderBox?;
+                              final pos = box != null
+                                  ? box.localToGlobal(const Offset(120, 260))
+                                  : const Offset(120, 260);
+                              _showListContextMenu(pos, list, allActiveTasks);
+                            },
+                          ),
+                        ],
                       ),
-                    IconButton(
-                      icon: Icon(Icons.more_vert,
-                          size: 16, color: cs.onSurfaceVariant),
-                      onPressed: () {
-                        final box = context.findRenderObject() as RenderBox?;
-                        final pos = box != null
-                            ? box.localToGlobal(const Offset(120, 260))
-                            : const Offset(120, 260);
-                        _showListContextMenu(pos, list, allActiveTasks);
-                      },
-                    ),
-                  ],
-                ),
+                onLongPress: () => _toggleListSelection(lid),
                 onTap: () {
+                  if (listSelectionMode) {
+                    _toggleListSelection(lid);
+                    return;
+                  }
                   _selectList(lid);
                   if (closeDrawerOnTap) Navigator.pop(context);
                 },
@@ -2120,7 +2290,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             .contains(appSettings.listToFolder[l['id']]))
         .toList();
 
-    final myUsername = (profilesMap[currentUserId]?['username'] ?? '').toString();
+    final myUsername =
+        (profilesMap[currentUserId]?['username'] ?? '').toString();
 
     return Container(
       color: cs.surface,
@@ -2260,7 +2431,85 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (closeDrawerOnTap) Navigator.pop(context);
               },
             ),
-            const Divider(height: 16),
+            const Divider(height: 12),
+            // نوار مدیریت و انتخاب چندتایی لیست‌ها
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              child: listSelectionMode
+                  ? Row(
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: tr('لغو انتخاب', 'Cancel'),
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: _exitListSelectionMode,
+                        ),
+                        Expanded(
+                          child: Text(
+                            '${toPersianDigits(selectedListIds.length.toString())} ${tr('لیست', 'selected')}',
+                            style: const TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: tr('انتخاب همه لیست‌ها', 'Select All Lists'),
+                          icon: const Icon(Icons.select_all_rounded, size: 18),
+                          onPressed: () {
+                            setState(() {
+                              if (selectedListIds.length == lists.length) {
+                                selectedListIds.clear();
+                                listSelectionMode = false;
+                              } else {
+                                selectedListIds.addAll(
+                                    lists.map((l) => l['id'] as String));
+                              }
+                            });
+                          },
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: tr('حذف لیست‌های انتخاب‌شده',
+                              'Delete Selected Lists'),
+                          icon: const Icon(Icons.delete_outline,
+                              size: 19, color: Colors.red),
+                          onPressed: selectedListIds.isEmpty
+                              ? null
+                              : () {
+                                  final targets = lists
+                                      .where((l) =>
+                                          selectedListIds.contains(l['id']))
+                                      .toList();
+                                  _deleteListsFlow(targets);
+                                },
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        Text(
+                          tr('لیست‌ها', 'Lists'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (lists.isNotEmpty)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: tr('انتخاب چندتایی لیست‌ها',
+                                'Select Multiple Lists'),
+                            icon: Icon(Icons.checklist_rtl_rounded,
+                                size: 18, color: cs.onSurfaceVariant),
+                            onPressed: () =>
+                                setState(() => listSelectionMode = true),
+                          ),
+                      ],
+                    ),
+            ),
             Expanded(
               child: loadingLists
                   ? const Center(child: CircularProgressIndicator())
