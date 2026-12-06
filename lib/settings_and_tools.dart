@@ -28,6 +28,9 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
   List<JsonRow> sessions = [];
   bool loadingSessions = true;
 
+  String? _statusMsg;
+  bool _statusIsError = false;
+
   String get uid => supabase.auth.currentUser!.id;
   JsonRow? get myProfile => widget.profilesMap[uid];
   bool get isSuperAdmin => myProfile?['is_super_admin'] == true;
@@ -50,6 +53,14 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
     usernameCtrl.dispose();
     transferEmailCtrl.dispose();
     super.dispose();
+  }
+
+  void _showMsg(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    setState(() {
+      _statusMsg = msg;
+      _statusIsError = isError;
+    });
   }
 
   Future<void> _loadSessions() async {
@@ -77,14 +88,18 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
     final newUsername = usernameCtrl.text.trim().toLowerCase();
 
     if (newName.isEmpty) {
-      _showMsg(tr('نام نمایشی نمی‌تواند خالی باشد.', 'Name cannot be empty.'));
+      _showMsg(tr('نام نمایشی نمی‌تواند خالی باشد.', 'Name cannot be empty.'),
+          isError: true);
       return;
     }
     if (!RegExp(r'^[a-z0-9_]{3,24}$').hasMatch(newUsername)) {
-      _showMsg(tr(
-        'آی‌دی باید بین ۳ تا ۲۴ کاراکتر و فقط شامل حروف انگلیسی، عدد و خط زیر (_) باشد.',
-        'ID must be 3-24 chars (a-z, 0-9, _).',
-      ));
+      _showMsg(
+        tr(
+          'آی‌دی باید بین ۳ تا ۲۴ کاراکتر و فقط شامل حروف انگلیسی، عدد و خط زیر (_) باشد.',
+          'ID must be 3-24 chars (a-z, 0-9, _).',
+        ),
+        isError: true,
+      );
       return;
     }
 
@@ -95,10 +110,13 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
         params: {'check_username': newUsername},
       );
       if (available != true) {
-        _showMsg(tr(
-          'این آی‌دی قبلاً توسط کاربر دیگری ثبت شده است. لطفاً آی‌دی دیگری انتخاب کنید.',
-          'This ID is already taken. Please choose another one.',
-        ));
+        _showMsg(
+          tr(
+            'این آی‌دی قبلاً توسط کاربر دیگری ثبت شده است. لطفاً آی‌دی دیگری انتخاب کنید.',
+            'This ID is already taken. Please choose another one.',
+          ),
+          isError: true,
+        );
         return;
       }
 
@@ -112,21 +130,16 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
     } catch (e) {
       final msg = e.toString().toLowerCase();
       if (msg.contains('unique') || msg.contains('duplicate')) {
-        _showMsg(tr(
-          'این آی‌دی تکراری است و قبلاً ثبت شده است.',
-          'This ID is already taken.',
-        ));
+        _showMsg(
+          tr('این آی‌دی تکراری است و قبلاً ثبت شده است.', 'This ID is taken.'),
+          isError: true,
+        );
       } else {
-        _showMsg('$e');
+        _showMsg('$e', isError: true);
       }
     } finally {
       if (mounted) setState(() => savingProfile = false);
     }
-  }
-
-  void _showMsg(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _transferSuperAdmin() async {
@@ -161,10 +174,15 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
       widget.onProfileUpdated();
       if (mounted) {
         Navigator.pop(context);
-        _showMsg(tr('مدیریت کل با موفقیت منتقل شد.', 'Super Admin transferred.'));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                tr('مدیریت کل با موفقیت منتقل شد.', 'Super Admin transferred.')),
+          ),
+        );
       }
     } catch (e) {
-      _showMsg('$e');
+      _showMsg('$e', isError: true);
     }
   }
 
@@ -199,6 +217,57 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_statusMsg != null) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: _statusIsError
+                            ? Colors.red.shade50
+                            : Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _statusIsError
+                              ? Colors.red.shade400
+                              : Colors.green.shade400,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _statusIsError
+                                ? Icons.error_outline
+                                : Icons.check_circle_outline,
+                            size: 18,
+                            color: _statusIsError
+                                ? Colors.red.shade700
+                                : Colors.green.shade700,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _statusMsg!,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _statusIsError
+                                    ? Colors.red.shade900
+                                    : Colors.green.shade900,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () => setState(() => _statusMsg = null),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Text(
                     tr('پروفایل کاربری', 'User Profile'),
                     style: const TextStyle(fontWeight: FontWeight.bold),
@@ -253,7 +322,8 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         final ok = await showDialog<bool>(
                           context: context,
                           builder: (ctx) => AlertDialog(
-                            title: Text(tr('تغییر رمز عبور', 'Change Password')),
+                            title:
+                                Text(tr('تغییر رمز عبور', 'Change Password')),
                             content: Text(
                               tr(
                                 'لینک تأیید تغییر رمز عبور به ایمیل «$myEmail» ارسال شود؟ پس از کلیک روی لینک داخل ایمیل، صفحه تعیین رمز جدید برایتان باز می‌شود.',
@@ -276,14 +346,15 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         try {
                           await supabase.auth.resetPasswordForEmail(
                             myEmail,
-                            redirectTo: 'https://goudygood-145.github.io/arya-tasks/',
+                            redirectTo:
+                                'https://goudygood-145.github.io/arya-tasks/',
                           );
                           _showMsg(tr(
                             'لینک تغییر رمز به ایمیل «$myEmail» ارسال شد. لطفاً صندوق ورودی یا Spam را بررسی کنید.',
                             'Verification link sent to $myEmail.',
                           ));
                         } catch (e) {
-                          _showMsg('$e');
+                          _showMsg('$e', isError: true);
                         }
                       },
                     ),
@@ -541,8 +612,8 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                     const SizedBox(height: 10),
                     Text(
                       tr(
-                        'مدیریت وضعیت کارمندان (با غیرفعال کردن، دسترسی قطع می‌شود اما تاریخچه و کارها باقی می‌مانند):',
-                        'Manage employees (deactivating cuts access while preserving all history):',
+                        'مدیریت وضعیت و تغییر مستقیم رمز کارمندان (آیکون کلید نارنجی برای تعیین رمز جدید بدون نیاز به ایمیل):',
+                        'Manage employees & set passwords directly (orange key icon):',
                       ),
                       style: const TextStyle(fontSize: 12),
                     ),
@@ -565,19 +636,109 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                         ),
                         trailing: isMe
                             ? Chip(label: Text(tr('مدیر کل', 'Super Admin')))
-                            : Switch(
-                                value: active,
-                                onChanged: (val) async {
-                                  await supabase.rpc(
-                                    'set_user_active_status',
-                                    params: {
-                                      'target_user_id': p['id'],
-                                      'active_state': val,
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: tr('تغییر مستقیم رمز عبور',
+                                        'Set Password Directly'),
+                                    icon: const Icon(Icons.key_rounded,
+                                        size: 20, color: Colors.orange),
+                                    onPressed: () async {
+                                      final passCtrl = TextEditingController();
+                                      final newPass = await showDialog<String>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: Text(tr('تعیین رمز جدید',
+                                              'Set New Password')),
+                                          content: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '${p['full_name'] ?? ''} (${p['email'] ?? ''})',
+                                                style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight:
+                                                        FontWeight.bold),
+                                              ),
+                                              const SizedBox(height: 12),
+                                              TextField(
+                                                controller: passCtrl,
+                                                autofocus: true,
+                                                textDirection:
+                                                    TextDirection.ltr,
+                                                decoration: InputDecoration(
+                                                  labelText: tr(
+                                                      'رمز عبور جدید (حداقل ۶ کاراکتر)',
+                                                      'New password (6+ chars)'),
+                                                  border:
+                                                      const OutlineInputBorder(),
+                                                  isDense: true,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx),
+                                              child: Text(
+                                                  tr('انصراف', 'Cancel')),
+                                            ),
+                                            FilledButton(
+                                              onPressed: () => Navigator.pop(
+                                                  ctx, passCtrl.text.trim()),
+                                              child: Text(
+                                                  tr('ذخیره رمز', 'Save')),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (newPass == null ||
+                                          newPass.length < 6) {
+                                        if (newPass != null) {
+                                          _showMsg(
+                                            tr('رمز عبور باید حداقل ۶ کاراکتر باشد.',
+                                                'Password must be 6+ chars.'),
+                                            isError: true,
+                                          );
+                                        }
+                                        return;
+                                      }
+                                      try {
+                                        await supabase.rpc(
+                                          'admin_set_user_password',
+                                          params: {
+                                            'target_user_id': p['id'],
+                                            'new_password': newPass,
+                                          },
+                                        );
+                                        _showMsg(tr(
+                                          'رمز عبور «${p['full_name']}» تغییر کرد و حسابش فعال شد.',
+                                          'Password updated and account confirmed.',
+                                        ));
+                                      } catch (e) {
+                                        _showMsg('$e', isError: true);
+                                      }
                                     },
-                                  );
-                                  widget.onProfileUpdated();
-                                  if (mounted) setState(() {});
-                                },
+                                  ),
+                                  Switch(
+                                    value: active,
+                                    onChanged: (val) async {
+                                      await supabase.rpc(
+                                        'set_user_active_status',
+                                        params: {
+                                          'target_user_id': p['id'],
+                                          'active_state': val,
+                                        },
+                                      );
+                                      widget.onProfileUpdated();
+                                      if (mounted) setState(() {});
+                                    },
+                                  ),
+                                ],
                               ),
                       );
                     }),
