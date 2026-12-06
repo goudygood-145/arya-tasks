@@ -2034,10 +2034,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showMembersDialog() async {
+Future<void> _showMembersDialog() async {
     if (selectedListId == null) return;
     final emailCtrl = TextEditingController();
     String selectedRole = 'member';
+    String? dialogMsg;
+    bool dialogIsError = false;
 
     await showDialog(
       context: context,
@@ -2051,12 +2053,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (dialogMsg != null) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: dialogIsError
+                          ? Colors.red.shade50
+                          : Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: dialogIsError
+                            ? Colors.red.shade400
+                            : Colors.green.shade400,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          dialogIsError
+                              ? Icons.error_outline
+                              : Icons.check_circle_outline,
+                          size: 18,
+                          color: dialogIsError
+                              ? Colors.red.shade700
+                              : Colors.green.shade700,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            dialogMsg!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: dialogIsError
+                                  ? Colors.red.shade900
+                                  : Colors.green.shade900,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          icon: const Icon(Icons.close, size: 16),
+                          onPressed: () => setD(() => dialogMsg = null),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (_canEditList(selectedListId)) ...[
                   TextField(
                     controller: emailCtrl,
                     textDirection: TextDirection.ltr,
                     decoration: InputDecoration(
-                      hintText: tr('ایمیل یا آی‌دی همکار', 'Employee email or ID'),
+                      hintText:
+                          tr('ایمیل یا آی‌دی همکار', 'Employee email or ID'),
                       border: const OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -2077,7 +2131,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 child: Text(tr('عضو (ویرایش)', 'Member'))),
                             DropdownMenuItem(
                                 value: 'viewer',
-                                child: Text(tr('ناظر (فقط‌خواندنی)', 'Viewer'))),
+                                child:
+                                    Text(tr('ناظر (فقط‌خواندنی)', 'Viewer'))),
                           ],
                           onChanged: (v) => setD(() => selectedRole = v!),
                         ),
@@ -2090,6 +2145,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               .toLowerCase()
                               .replaceFirst('@', '');
                           if (query.isEmpty) return;
+                          setD(() => dialogMsg = null);
                           try {
                             final user = query.contains('@')
                                 ? await supabase
@@ -2103,9 +2159,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     .ilike('username', query)
                                     .maybeSingle();
                             if (user == null) {
-                              _showMsg(tr(
-                                  'کاربری با این ایمیل یا آی‌دی ثبت‌نام نکرده است.',
-                                  'User not found.'));
+                              setD(() {
+                                dialogMsg = tr(
+                                  'کاربری با این ایمیل یا آی‌دی پیدا نشد.',
+                                  'User not found.',
+                                );
+                                dialogIsError = true;
+                              });
                               return;
                             }
                             await supabase.from('list_members').insert({
@@ -2121,10 +2181,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             );
                             emailCtrl.clear();
                             await _loadMembers(selectedListId!);
-                            setD(() {});
+                            setD(() {
+                              dialogMsg = tr(
+                                '«${user['full_name'] ?? user['email']}» با موفقیت به لیست اضافه شد.',
+                                'Member added successfully.',
+                              );
+                              dialogIsError = false;
+                            });
                           } catch (_) {
-                            _showMsg(tr('این کاربر قبلاً عضو لیست است.',
-                                'Already a member.'));
+                            setD(() {
+                              dialogMsg = tr('این کاربر قبلاً عضو لیست است.',
+                                  'Already a member.');
+                              dialogIsError = true;
+                            });
                           }
                         },
                         child: Text(tr('افزودن', 'Add')),
@@ -2166,7 +2235,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                       .delete()
                                       .eq('id', m['id']);
                                   await _loadMembers(selectedListId!);
-                                  setD(() {});
+                                  setD(() {
+                                    dialogMsg = tr(
+                                        'عضو از لیست حذف شد.', 'Member removed.');
+                                    dialogIsError = false;
+                                  });
                                 },
                               )
                             : null,
