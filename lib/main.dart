@@ -430,6 +430,7 @@ class _AuthScreenState extends State<AuthScreen> {
             return;
           }
         }
+        TextInput.finishAutofillContext();
       } else {
         final available = await supabase.rpc(
           'is_username_available',
@@ -448,6 +449,7 @@ class _AuthScreenState extends State<AuthScreen> {
           password: pass,
           data: {'full_name': name, 'username': username},
         );
+        TextInput.finishAutofillContext();
         if (res.session == null && mounted) {
           await showDialog(
             context: context,
@@ -501,121 +503,131 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               child: Padding(
                 padding: const EdgeInsets.all(28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const HaLogoBadge(size: 64),
-                    const SizedBox(height: 14),
-                    Text(
-                      isLogin
-                          ? tr('ورود به میز کار H.A.', 'Sign in to H.A. Tasks')
-                          : tr('ثبت‌نام همکار جدید', 'Create Employee Account'),
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    if (!isLogin) ...[
-                      TextField(
-                        controller: nameCtrl,
-                        decoration: InputDecoration(
-                          labelText: tr('نام و نام خانوادگی', 'Full Name'),
-                          prefixIcon: const Icon(Icons.person_outline),
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
+                child: AutofillGroup(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const HaLogoBadge(size: 64),
                       const SizedBox(height: 14),
-                      TextField(
-                        controller: usernameCtrl,
-                        textDirection: TextDirection.ltr,
-                        decoration: InputDecoration(
-                          labelText: tr('آی‌دی یکتا (مثلاً ali_rezaei)', 'Unique ID'),
-                          prefixIcon: const Icon(Icons.alternate_email_rounded),
-                          helperText: tr(
-                            'حروف انگلیسی، عدد و _ (غیرتکراری برای منشن کردن)',
-                            'Letters, numbers & _ only (unique)',
-                          ),
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                    ],
-                    TextField(
-                      controller: emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
-                      textDirection: TextDirection.ltr,
-                      decoration: InputDecoration(
-                        labelText: tr('ایمیل سازمانی یا شخصی', 'Email'),
-                        prefixIcon: const Icon(Icons.email_outlined),
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: passCtrl,
-                      obscureText: obscurePass,
-                      textDirection: TextDirection.ltr,
-                      onSubmitted: (_) => _submit(),
-                      decoration: InputDecoration(
-                        labelText: tr('رمز عبور', 'Password'),
-                        helperText: isLogin
-                            ? null
-                            : tr(
-                                'حداقل ۸ کاراکتر شامل حروف بزرگ و کوچک انگلیسی، عدد و علامت (مثل @#\$)',
-                                'Min 8 chars: uppercase, lowercase, number & symbol (@#\$)',
-                              ),
-                        helperMaxLines: 2,
-                        prefixIcon: const Icon(Icons.lock_outline),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscurePass
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                          ),
-                          onPressed: () =>
-                              setState(() => obscurePass = !obscurePass),
-                        ),
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: loading ? null : _submit,
-                        child: loading
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Colors.white),
-                              )
-                            : Text(isLogin
-                                ? tr('ورود', 'Sign In')
-                                : tr('ثبت‌نام و ارسال ایمیل تأیید', 'Sign Up')),
-                      ),
-                    ),
-                    if (isLogin) ...[
-                      const SizedBox(height: 6),
-                      TextButton(
-                        onPressed: _forgotPasswordDialog,
-                        child: Text(
-                          tr('رمز عبور را فراموش کرده‌اید؟', 'Forgot password?'),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    TextButton(
-                      onPressed: () => setState(() => isLogin = !isLogin),
-                      child: Text(
+                      Text(
                         isLogin
-                            ? tr('حساب ندارید؟ ثبت‌نام کنید', 'No account? Sign up')
-                            : tr('حساب دارید؟ وارد شوید', 'Have an account? Sign in'),
+                            ? tr('ورود به میز کار H.A.', 'Sign in to H.A. Tasks')
+                            : tr('ثبت‌نام همکار جدید', 'Create Employee Account'),
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 22),
+                      if (!isLogin) ...[
+                        TextField(
+                          controller: nameCtrl,
+                          autofillHints: const [AutofillHints.name],
+                          decoration: InputDecoration(
+                            labelText: tr('نام و نام خانوادگی', 'Full Name'),
+                            prefixIcon: const Icon(Icons.person_outline),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextField(
+                          controller: usernameCtrl,
+                          textDirection: TextDirection.ltr,
+                          decoration: InputDecoration(
+                            labelText: tr('آی‌دی یکتا (مثلاً ali_rezaei)', 'Unique ID'),
+                            prefixIcon: const Icon(Icons.alternate_email_rounded),
+                            helperText: tr(
+                              'حروف انگلیسی، عدد و _ (غیرتکراری برای منشن کردن)',
+                              'Letters, numbers & _ only (unique)',
+                            ),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      TextField(
+                        controller: emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        textDirection: TextDirection.ltr,
+                        autofillHints: const [
+                          AutofillHints.email,
+                          AutofillHints.username,
+                        ],
+                        decoration: InputDecoration(
+                          labelText: tr('ایمیل سازمانی یا شخصی', 'Email'),
+                          prefixIcon: const Icon(Icons.email_outlined),
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: passCtrl,
+                        obscureText: obscurePass,
+                        textDirection: TextDirection.ltr,
+                        autofillHints: isLogin
+                            ? const [AutofillHints.password]
+                            : const [AutofillHints.newPassword],
+                        onSubmitted: (_) => _submit(),
+                        decoration: InputDecoration(
+                          labelText: tr('رمز عبور', 'Password'),
+                          helperText: isLogin
+                              ? null
+                              : tr(
+                                  'حداقل ۸ کاراکتر شامل حروف بزرگ و کوچک انگلیسی، عدد و علامت (مثل @#\$)',
+                                  'Min 8 chars: uppercase, lowercase, number & symbol (@#\$)',
+                                ),
+                          helperMaxLines: 2,
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              obscurePass
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                            onPressed: () =>
+                                setState(() => obscurePass = !obscurePass),
+                          ),
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton(
+                          onPressed: loading ? null : _submit,
+                          child: loading
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white),
+                                )
+                              : Text(isLogin
+                                  ? tr('ورود', 'Sign In')
+                                  : tr('ثبت‌نام و ارسال ایمیل تأیید', 'Sign Up')),
+                        ),
+                      ),
+                      if (isLogin) ...[
+                        const SizedBox(height: 6),
+                        TextButton(
+                          onPressed: _forgotPasswordDialog,
+                          child: Text(
+                            tr('رمز عبور را فراموش کرده‌اید؟', 'Forgot password?'),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 4),
+                      TextButton(
+                        onPressed: () => setState(() => isLogin = !isLogin),
+                        child: Text(
+                          isLogin
+                              ? tr('حساب ندارید؟ ثبت‌نام کنید', 'No account? Sign up')
+                              : tr('حساب دارید؟ وارد شوید', 'Have an account? Sign in'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
