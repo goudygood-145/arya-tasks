@@ -139,7 +139,7 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release \
-            --target-platform android-arm64 \
+            --target-platform android-arm,android-arm64 \
             --build-number=${{ github.run_number }} \
             --dart-define=APP_BUILD_NUMBER=${{ github.run_number }}
 
