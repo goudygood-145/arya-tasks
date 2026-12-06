@@ -22,6 +22,7 @@ class TaskDetailPanel extends StatefulWidget {
   final bool canEdit;
   final VoidCallback? onClose;
   final VoidCallback? onDeleted;
+  final VoidCallback? onTaskChanged;
   final Future<void> Function()? onStorageChanged;
 
   const TaskDetailPanel({
@@ -32,6 +33,7 @@ class TaskDetailPanel extends StatefulWidget {
     required this.canEdit,
     this.onClose,
     this.onDeleted,
+    this.onTaskChanged,
     this.onStorageChanged,
   });
 
@@ -42,7 +44,6 @@ class TaskDetailPanel extends StatefulWidget {
 class _TaskDetailPanelState extends State<TaskDetailPanel> {
   final subtaskCtrl = TextEditingController();
   final commentCtrl = TextEditingController();
-  final noteUpdateCtrl = TextEditingController();
   final tagCtrl = TextEditingController();
 
   bool uploadingFile = false;
@@ -50,8 +51,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   String? loadedListId;
   String? selectedSubtaskAssignee;
 
-  // برای پیشنهاد خودکار @منشن در چت
+  // پیشنهاد خودکار @منشن و ریپلای در چت
   String? _mentionQuery;
+  JsonRow? _replyingTo;
 
   String get currentUid => supabase.auth.currentUser!.id;
   String get currentUserName =>
@@ -71,7 +73,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     commentCtrl.removeListener(_onCommentTextChanged);
     subtaskCtrl.dispose();
     commentCtrl.dispose();
-    noteUpdateCtrl.dispose();
     tagCtrl.dispose();
     super.dispose();
   }
@@ -140,6 +141,39 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     } catch (_) {}
   }
 
+  // ارسال نوتیفیکیشن گروهی به سایر اعضای لیست برای هر تغییر مهم
+  Future<void> _notifyListMembers(
+    JsonRow task, {
+    required String title,
+    required String body,
+    Set<String>? excludeUserIds,
+  }) async {
+    final recipients = <String>{};
+    for (final m in listMembers) {
+      final uid = m['user_id'] as String?;
+      if (uid != null) recipients.add(uid);
+    }
+    final assigned = task['assigned_to'] as String?;
+    if (assigned != null) recipients.add(assigned);
+    final creator = task['created_by'] as String?;
+    if (creator != null) recipients.add(creator);
+
+    recipients.remove(currentUid);
+    if (excludeUserIds != null) {
+      recipients.removeAll(excludeUserIds);
+    }
+
+    for (final uid in recipients) {
+      await sendAppNotification(
+        targetUserId: uid,
+        title: title,
+        body: body,
+        taskId: widget.taskId,
+        listId: task['list_id'] as String?,
+      );
+    }
+  }
+
   Future<void> _editTaskTitleDialog(JsonRow task) async {
     if (!widget.canEdit || task['is_completed'] == true) return;
     final ctrl = TextEditingController(text: (task['title'] ?? '').toString());
@@ -173,7 +207,153 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           .update({'title': newTitle}).eq('id', task['id']);
       await logActivity(widget.taskId, currentUserName,
           'عنوان کار را از «${task['title']}» به «$newTitle» تغییر داد');
+      await _notifyListMembers(
+        task,
+        title: '$currentUserName ${tr('عنوان کار را تغییر داد', 'renamed a task')}',
+        body: newTitle,
+      );
+      widget.onTaskChanged?.call();
     }
+  }
+
+  // ویرایش توضیحات و یادداشت اصلی کار (با یک کادر متنی یکپارچه + ثبت تاریخچه کامل برای ردیابی)
+  Future<void> _editMainNoteDialog(JsonRow task) async {
+    if (!widget.canEdit || task['is_completed'] == true) return;
+    final oldNote = (task['notes'] ?? '').toString();
+    final ctrl = TextEditingController(text: oldNote);
+
+    final newNote = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+        title: Row(
+          children: [
+            const Icon(Icons.description_outlined),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(tr('توضیحات و یادداشت کار', 'Task Notes')),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            maxLines: 10,
+            minLines: 5,
+            style: const TextStyle(fontSize: 13.5, height: 1.5),
+            decoration: InputDecoration(
+              hintText: tr(
+                'اطلاعات کلی، جزئیات یا یادداشت‌های این کار را اینجا بنویسید...',
+                'Write task details or notes here...',
+              ),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('انصراف', 'Cancel')),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            icon: const Icon(Icons.save_outlined, size: 18),
+            label: Text(tr('ذخیره یادداشت', 'Save Note')),
+          ),
+        ],
+      ),
+    );
+
+    if (newNote == null || newNote == oldNote) return;
+
+    await supabase
+        .from('tasks')
+        .update({'notes': newNote}).eq('id', task['id']);
+    await supabase.from('note_history').insert({
+      'task_id': widget.taskId,
+      'content': newNote,
+      'author_id': currentUid,
+      'author_name': currentUserName,
+      'action': oldNote.isEmpty ? 'created' : 'updated',
+    });
+    await logActivity(
+      widget.taskId,
+      currentUserName,
+      oldNote.isEmpty
+          ? 'توضیحات کار را ثبت کرد'
+          : 'توضیحات کار را ویرایش کرد',
+    );
+    await _notifyListMembers(
+      task,
+      title: '$currentUserName ${tr('توضیحات کار را ویرایش کرد', 'updated task notes')}',
+      body: '${task['title']}',
+    );
+    widget.onTaskChanged?.call();
+  }
+
+  Future<void> _showNoteHistoryDialog() async {
+    final rows = await supabase
+        .from('note_history')
+        .select()
+        .eq('task_id', widget.taskId)
+        .order('created_at', ascending: false);
+    final entries = List<JsonRow>.from(rows);
+    if (!mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+        title: Text(tr('تاریخچه تغییرات توضیحات', 'Note Edit History')),
+        content: SizedBox(
+          width: 440,
+          child: entries.isEmpty
+              ? Text(tr('سابقه‌ای ثبت نشده است.', 'No history recorded.'))
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const Divider(height: 14),
+                    itemBuilder: (_, i) {
+                      final n = entries[i];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                (n['author_name'] ?? '').toString(),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                              const Spacer(),
+                              Text(
+                                formatAppDate(n['created_at'] as String?,
+                                    withTime: true),
+                                style: const TextStyle(
+                                    fontSize: 10.5, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          _buildClickableText((n['content'] ?? '').toString()),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('بستن', 'Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _toggleTaskCompleted(JsonRow task, bool newVal) async {
@@ -209,7 +389,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         'is_completed': false,
         'reopened_at': nowIso,
       }).eq('id', task['id']);
-      // باز کردن قفل موارد قبلی برای امکان ویرایش مجدد
       await supabase
           .from('subtasks')
           .update({'is_locked': false}).eq('task_id', widget.taskId);
@@ -222,6 +401,12 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
 
       await logActivity(
           widget.taskId, currentUserName, 'تیک کار را برداشت (بازگشایی مجدد)');
+      await _notifyListMembers(
+        task,
+        title: '$currentUserName ${tr('تیک کار را برداشت', 'reopened a task')}',
+        body: (task['title'] ?? '').toString(),
+      );
+      widget.onTaskChanged?.call();
       return;
     }
 
@@ -234,6 +419,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     }).eq('id', task['id']);
 
     await logActivity(widget.taskId, currentUserName, 'کار را تیک زد (انجام شد)');
+    await _notifyListMembers(
+      task,
+      title: '$currentUserName ${tr('کار را انجام داد (تیک زد)', 'completed a task')}',
+      body: (task['title'] ?? '').toString(),
+    );
 
     final rec = (task['recurrence'] as String?) ?? 'none';
     if (rec != 'none') {
@@ -263,6 +453,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       _showMsg(tr('کار تکرارشونده برای دوره بعدی ساخته شد.',
           'Next recurring task created.'));
     }
+    widget.onTaskChanged?.call();
   }
 
   Future<void> _softDeleteTask(JsonRow task) async {
@@ -298,6 +489,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     }).eq('id', widget.taskId);
     await logActivity(
         widget.taskId, currentUserName, 'کار را به سطل زباله منتقل کرد');
+    await _notifyListMembers(
+      task,
+      title: '$currentUserName ${tr('کاری را حذف کرد', 'deleted a task')}',
+      body: (task['title'] ?? '').toString(),
+    );
     widget.onDeleted?.call();
   }
 
@@ -353,22 +549,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         currentUserName,
         'سررسید را به ${formatAppDate(safeDateIso)} تغییر داد',
       );
+      widget.onTaskChanged?.call();
     }
-  }
-
-  Future<void> _addNoteEntry(JsonRow task) async {
-    final text = noteUpdateCtrl.text.trim();
-    if (text.isEmpty) return;
-    noteUpdateCtrl.clear();
-    await supabase.from('note_history').insert({
-      'task_id': widget.taskId,
-      'content': text,
-      'author_id': currentUid,
-      'author_name': currentUserName,
-      'action': (task['notes'] ?? '').toString().isEmpty ? 'created' : 'updated',
-    });
-    await supabase.from('tasks').update({'notes': text}).eq('id', task['id']);
-    await logActivity(widget.taskId, currentUserName, 'یادداشت جدید ثبت کرد');
   }
 
   Future<void> _addTag(JsonRow task, String rawTag) async {
@@ -381,6 +563,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           .from('tasks')
           .update({'tags': currentTags}).eq('id', task['id']);
       await logActivity(widget.taskId, currentUserName, 'برچسب #$clean اضافه کرد');
+      widget.onTaskChanged?.call();
     }
     tagCtrl.clear();
   }
@@ -392,9 +575,10 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         .from('tasks')
         .update({'tags': currentTags}).eq('id', task['id']);
     await logActivity(widget.taskId, currentUserName, 'برچسب #$tag را حذف کرد');
+    widget.onTaskChanged?.call();
   }
 
-  Future<void> _uploadAttachment() async {
+  Future<void> _uploadAttachment(JsonRow task) async {
     try {
       final file = await openFile();
       if (file == null) return;
@@ -423,6 +607,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
 
       await logActivity(
           widget.taskId, currentUserName, 'فایل «${file.name}» را ضمیمه کرد');
+      await _notifyListMembers(
+        task,
+        title: '$currentUserName ${tr('فایل جدیدی ضمیمه کرد', 'uploaded a file')}',
+        body: '${task['title']} ← ${file.name}',
+      );
       await widget.onStorageChanged?.call();
 
       final totalUsed = await fetchTotalStorageBytes();
@@ -475,7 +664,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     }
   }
 
-  Future<void> _deleteAttachment(JsonRow attachment) async {
+  Future<void> _deleteAttachment(JsonRow task, JsonRow attachment) async {
     try {
       await supabase.storage
           .from('task-files')
@@ -486,6 +675,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           .eq('id', attachment['id']);
       await logActivity(widget.taskId, currentUserName,
           'فایل «${attachment['file_name']}» را حذف کرد');
+      await _notifyListMembers(
+        task,
+        title: '$currentUserName ${tr('فایلی را حذف کرد', 'deleted a file')}',
+        body: '${task['title']} ← ${attachment['file_name']}',
+      );
       await widget.onStorageChanged?.call();
       _showMsg(tr('فایل حذف شد.', 'File deleted.'));
     } catch (e) {
@@ -505,9 +699,12 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       'title': text,
       'assigned_to': assignee,
     });
-    await logActivity(widget.taskId, currentUserName, 'زیروظیفه «$text» اضافه کرد');
+    await logActivity(
+        widget.taskId, currentUserName, 'زیروظیفه «$text» اضافه کرد');
 
-    if (assignee != null) {
+    final excluded = <String>{};
+    if (assignee != null && assignee != currentUid) {
+      excluded.add(assignee);
       await sendAppNotification(
         targetUserId: assignee,
         title: tr('زیروظیفه جدید به شما واگذار شد', 'New subtask assigned'),
@@ -516,10 +713,18 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         listId: task['list_id'] as String?,
       );
     }
+    await _notifyListMembers(
+      task,
+      title: '$currentUserName ${tr('زیروظیفه جدید اضافه کرد', 'added a subtask')}',
+      body: '${task['title']} ← $text',
+      excludeUserIds: excluded,
+    );
+    widget.onTaskChanged?.call();
   }
 
   Future<void> _editSubtaskDialog(JsonRow task, JsonRow sub) async {
-    final editCtrl = TextEditingController(text: (sub['title'] ?? '').toString());
+    final editCtrl =
+        TextEditingController(text: (sub['title'] ?? '').toString());
     String? newAssignee = sub['assigned_to'] as String?;
     final oldTitle = (sub['title'] ?? '').toString();
     final oldAssignee = sub['assigned_to'] as String?;
@@ -602,7 +807,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           : 'بدون مسئول';
       await logActivity(widget.taskId, currentUserName,
           'مسئول زیروظیفه «$newTitle» را به $targetName تغییر داد');
-      if (newAssignee != null) {
+      if (newAssignee != null && newAssignee != currentUid) {
         await sendAppNotification(
           targetUserId: newAssignee!,
           title: tr('زیروظیفه به شما واگذار شد', 'Subtask assigned to you'),
@@ -612,24 +817,56 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         );
       }
     }
+    widget.onTaskChanged?.call();
   }
 
   Future<void> _addComment(JsonRow task) async {
     final text = commentCtrl.text.trim();
     if (text.isEmpty) return;
+    final replyTarget = _replyingTo;
     commentCtrl.clear();
-    setState(() => _mentionQuery = null);
+    setState(() {
+      _mentionQuery = null;
+      _replyingTo = null;
+    });
 
-    await supabase.from('comments').insert({
+    final replyAuthor = replyTarget != null
+        ? ((replyTarget['author_name'] as String?)?.isNotEmpty == true
+            ? replyTarget['author_name'] as String
+            : (widget.profilesMap[replyTarget['user_id']]?['full_name'] ??
+                'همکار'))
+        : null;
+
+    final payload = <String, dynamic>{
       'task_id': widget.taskId,
       'user_id': currentUid,
       'author_name': currentUserName,
       'content': text,
-    });
+    };
+    if (replyTarget != null) {
+      payload['reply_to_id'] = replyTarget['id'];
+      payload['reply_to_author'] = replyAuthor;
+      payload['reply_to_text'] = (replyTarget['content'] ?? '').toString();
+    }
+
+    await supabase.from('comments').insert(payload);
 
     final notifiedIds = <String>{currentUid};
 
-    // ۱. اعلان منشن‌ها
+    // ۱. اعلان ریپلای به نویسنده پیام مرجع
+    final replyUid = replyTarget?['user_id'] as String?;
+    if (replyUid != null && !notifiedIds.contains(replyUid)) {
+      notifiedIds.add(replyUid);
+      await sendAppNotification(
+        targetUserId: replyUid,
+        title: '$currentUserName ${tr('به پیام شما پاسخ داد', 'replied to your message')}',
+        body: '${task['title']}: $text',
+        taskId: widget.taskId,
+        listId: task['list_id'] as String?,
+      );
+    }
+
+    // ۲. اعلان منشن‌ها
     for (final m in listMembers) {
       final prof = m['profiles'] as JsonRow?;
       final uid = m['user_id'] as String?;
@@ -637,8 +874,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       final uname = (prof['username'] ?? '').toString();
       final fname = (prof['full_name'] ?? '').toString();
       final emailPrefix = (prof['email'] ?? '').toString().split('@').first;
-      final isMentioned =
-          (uname.isNotEmpty && text.toLowerCase().contains('@${uname.toLowerCase()}')) ||
+      final isMentioned = (uname.isNotEmpty &&
+              text.toLowerCase().contains('@${uname.toLowerCase()}')) ||
           (fname.isNotEmpty && text.contains('@$fname')) ||
           (emailPrefix.isNotEmpty && text.contains('@$emailPrefix'));
       if (isMentioned) {
@@ -653,19 +890,13 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       }
     }
 
-    // ۲. اعلان پیام جدید به سایر اعضای لیست
-    for (final m in listMembers) {
-      final uid = m['user_id'] as String?;
-      if (uid == null || notifiedIds.contains(uid)) continue;
-      notifiedIds.add(uid);
-      await sendAppNotification(
-        targetUserId: uid,
-        title: '${tr('پیام جدید از', 'New message from')} $currentUserName',
-        body: '${task['title']}: $text',
-        taskId: widget.taskId,
-        listId: task['list_id'] as String?,
-      );
-    }
+    // ۳. اعلان پیام جدید به سایر اعضای لیست
+    await _notifyListMembers(
+      task,
+      title: '${tr('پیام جدید از', 'New message from')} $currentUserName',
+      body: '${task['title']}: $text',
+      excludeUserIds: notifiedIds,
+    );
   }
 
   void _showMsg(String msg) {
@@ -757,6 +988,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final optionStyle = TextStyle(
       fontSize: 12,
       color: cs.onSurfaceVariant,
@@ -797,6 +1029,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         final currentPriority = (task['priority'] as String?) ?? 'normal';
         final currentRecurrence = (task['recurrence'] as String?) ?? 'none';
         final currentTags = List<String>.from((task['tags'] as List?) ?? []);
+        final mainNote = (task['notes'] ?? '').toString().trim();
         final creatorName =
             (task['created_by_name'] as String?)?.isNotEmpty == true
                 ? task['created_by_name'] as String
@@ -916,7 +1149,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                     ),
                   ),
 
-                  // ۲. زیروظایف (بلافاصله زیر عنوان اصلی برای دسترسی سریع)
+                  // ۲. زیروظایف (چک‌لیست)
                   Card(
                     elevation: 0,
                     color: cs.surfaceContainerLowest,
@@ -1086,6 +1319,15 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                                   ? 'زیروظیفه «${s['title']}» را تیک زد'
                                                   : 'تیک زیروظیفه «${s['title']}» را برداشت',
                                             );
+                                            await _notifyListMembers(
+                                              task,
+                                              title: checked
+                                                  ? '$currentUserName ${tr('زیروظیفه‌ای را تیک زد', 'checked a subtask')}'
+                                                  : '$currentUserName ${tr('تیک زیروظیفه‌ای را برداشت', 'unchecked a subtask')}',
+                                              body:
+                                                  '${task['title']} ← ${s['title']}',
+                                            );
+                                            widget.onTaskChanged?.call();
                                           },
                                   ),
                                   title: Text(
@@ -1149,6 +1391,14 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                                     widget.taskId,
                                                     currentUserName,
                                                     'زیروظیفه «${s['title']}» را حذف کرد');
+                                                await _notifyListMembers(
+                                                  task,
+                                                  title:
+                                                      '$currentUserName ${tr('زیروظیفه‌ای را حذف کرد', 'deleted a subtask')}',
+                                                  body:
+                                                      '${task['title']} ← ${s['title']}',
+                                                );
+                                                widget.onTaskChanged?.call();
                                               },
                                             ),
                                           ],
@@ -1163,124 +1413,86 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                   ),
                   const SizedBox(height: 12),
 
-                  // ۳. یادداشت‌ها
-                  Card(
-                    elevation: 0,
-                    color: cs.surfaceContainerLowest,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
+                  // ۳. کادر متمایز توضیحات و یادداشت اصلی کار (با کلیک وارد ویرایشگر می‌شود)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: isEditable ? () => _editMainNoteDialog(task) : null,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.amber.withAlpha(22)
+                            : const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.amber.withAlpha(90)
+                              : Colors.amber.shade300,
+                        ),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _sectionHeader(
-                              tr('یادداشت‌ها و توضیحات', 'Notes'),
-                              Icons.notes_rounded,
-                              cs),
-                          const SizedBox(height: 8),
-                          if (isEditable) ...[
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: noteUpdateCtrl,
-                                    maxLines: 2,
-                                    style: const TextStyle(fontSize: 12.5),
-                                    decoration: InputDecoration(
-                                      hintText: tr(
-                                          'ثبت یادداشت یا به‌روزرسانی جدید...',
-                                          'Add new note update...'),
-                                      hintStyle: hintStyle,
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
-                                    ),
+                          Row(
+                            children: [
+                              Icon(Icons.description_outlined,
+                                  size: 17, color: Colors.amber.shade800),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  tr('توضیحات و یادداشت اصلی کار',
+                                      'Main Task Notes'),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDark
+                                        ? Colors.amber.shade200
+                                        : Colors.amber.shade900,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                IconButton.filled(
-                                  tooltip: tr('ثبت یادداشت', 'Save Note'),
-                                  onPressed: () => _addNoteEntry(task),
-                                  icon:
-                                      const Icon(Icons.save_outlined, size: 18),
+                              ),
+                              if (isSuperAdmin)
+                                IconButton(
+                                  tooltip: tr('تاریخچه ویرایش یادداشت',
+                                      'Note edit history'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.history_rounded,
+                                      size: 18, color: Colors.amber.shade800),
+                                  onPressed: _showNoteHistoryDialog,
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          StreamBuilder<List<JsonRow>>(
-                            stream: supabase
-                                .from('note_history')
-                                .stream(primaryKey: ['id'])
-                                .eq('task_id', widget.taskId)
-                                .order('created_at', ascending: false),
-                            builder: (context, nhSnap) {
-                              final entries = nhSnap.data ?? [];
-                              if (entries.isEmpty) {
-                                final fallback =
-                                    (task['notes'] ?? '').toString();
-                                if (fallback.isEmpty) {
-                                  return Text(
-                                    tr('یادداشتی ثبت نشده است.',
-                                        'No notes yet.'),
-                                    style: hintStyle,
-                                  );
-                                }
-                                return _buildClickableText(fallback);
-                              }
-                              return Column(
-                                children: entries.map((n) {
-                                  return Container(
-                                    width: double.infinity,
-                                    margin: const EdgeInsets.only(bottom: 6),
-                                    padding: const EdgeInsets.all(10),
-                                    decoration: BoxDecoration(
-                                      color: cs.surfaceContainerHighest
-                                          .withAlpha(130),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Text(
-                                              n['author_name'] as String,
-                                              style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 11),
-                                            ),
-                                            const Spacer(),
-                                            Text(
-                                              formatAppDate(
-                                                  n['created_at'] as String?,
-                                                  withTime: true),
-                                              style: TextStyle(
-                                                  fontSize: 10,
-                                                  color: cs.onSurfaceVariant),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-                                        _buildClickableText(
-                                            n['content'] as String),
-                                      ],
-                                    ),
-                                  );
-                                }).toList(),
-                              );
-                            },
+                              if (isEditable)
+                                Icon(Icons.edit_note_rounded,
+                                    size: 20, color: Colors.amber.shade800),
+                            ],
                           ),
+                          const SizedBox(height: 8),
+                          if (mainNote.isEmpty)
+                            Text(
+                              isEditable
+                                  ? tr('برای افزودن توضیحات یا یادداشت کلیک کنید...',
+                                      'Tap to add notes or task details...')
+                                  : tr('توضیحاتی ثبت نشده است.',
+                                      'No notes added.'),
+                              style: hintStyle,
+                            )
+                          else
+                            _buildClickableText(
+                              mainNote,
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.5,
+                                color: cs.onSurface,
+                                fontFamily: 'Vazirmatn',
+                              ),
+                            ),
                         ],
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
 
-                  // ۴. زمان‌بندی، اولویت، مسئول و برچسب‌ها (جمع‌وجور و مرتب)
+                  // ۴. زمان‌بندی، اولویت، مسئول و برچسب‌ها
                   Card(
                     elevation: 0,
                     color: cs.surfaceContainerLowest,
@@ -1364,6 +1576,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                             widget.taskId,
                                             currentUserName,
                                             'تاریخ سررسید را حذف کرد');
+                                        widget.onTaskChanged?.call();
                                       },
                                     ),
                                 ],
@@ -1417,6 +1630,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                               widget.taskId,
                                               currentUserName,
                                               'اولویت را به $v تغییر داد');
+                                          widget.onTaskChanged?.call();
                                         }
                                       : null,
                                 ),
@@ -1460,6 +1674,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                               widget.taskId,
                                               currentUserName,
                                               'تکرار را به $v تغییر داد');
+                                          widget.onTaskChanged?.call();
                                         }
                                       : null,
                                 ),
@@ -1515,7 +1730,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                         widget.taskId,
                                         currentUserName,
                                         'مسئول کار را به $targetName تغییر داد');
-                                    if (val != null) {
+                                    if (val != null && val != currentUid) {
                                       await sendAppNotification(
                                         targetUserId: val,
                                         title: tr('کار جدید به شما واگذار شد',
@@ -1525,6 +1740,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                         listId: task['list_id'] as String?,
                                       );
                                     }
+                                    widget.onTaskChanged?.call();
                                   }
                                 : null,
                           ),
@@ -1624,8 +1840,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                               ),
                               if (isEditable)
                                 FilledButton.tonalIcon(
-                                  onPressed:
-                                      uploadingFile ? null : _uploadAttachment,
+                                  onPressed: uploadingFile
+                                      ? null
+                                      : () => _uploadAttachment(task),
                                   icon: uploadingFile
                                       ? const SizedBox(
                                           width: 14,
@@ -1700,7 +1917,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                                   color: Colors.red,
                                                   size: 18),
                                               onPressed: () =>
-                                                  _deleteAttachment(f),
+                                                  _deleteAttachment(task, f),
                                             ),
                                         ],
                                       ),
@@ -1714,12 +1931,12 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
 
-                  // ۶. گفت‌وگو و تبادل نظر
+                  // ۶. گفت‌وگو و تبادل نظر (با قابلیت ریپلای و منشن)
                   _sectionHeader(
-                      tr('گفت‌وگو و تبادل نظر (با @ منشن کنید)',
-                          'Comments (type @ to mention)'),
+                      tr('گفت‌وگو و چت (با @ منشن کنید)',
+                          'Chat & Comments (type @ to mention)'),
                       Icons.chat_bubble_outline_rounded,
                       cs),
                   const SizedBox(height: 8),
@@ -1751,6 +1968,10 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                           'همکار')
                                       : 'همکار سابق');
                           final isMe = uid == currentUid;
+                          final rAuthor =
+                              (c['reply_to_author'] ?? '').toString();
+                          final rText = (c['reply_to_text'] ?? '').toString();
+
                           return Container(
                             width: double.infinity,
                             margin: const EdgeInsets.only(bottom: 8),
@@ -1765,14 +1986,14 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      sender.toString(),
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 11.5),
+                                    Expanded(
+                                      child: Text(
+                                        sender.toString(),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 11.5),
+                                      ),
                                     ),
                                     Text(
                                       formatAppDate(c['created_at'] as String?,
@@ -1781,8 +2002,62 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                           fontSize: 10,
                                           color: cs.onSurfaceVariant),
                                     ),
+                                    if (isEditable) ...[
+                                      const SizedBox(width: 4),
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () =>
+                                            setState(() => _replyingTo = c),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(4),
+                                          child: Icon(Icons.reply_rounded,
+                                              size: 16,
+                                              color: cs.primary),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
+                                if (rText.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: cs.surface.withAlpha(170),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border(
+                                        right: BorderSide(
+                                            color: cs.primary, width: 3),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (rAuthor.isNotEmpty)
+                                          Text(
+                                            rAuthor,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: cs.primary,
+                                            ),
+                                          ),
+                                        Text(
+                                          rText,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 4),
                                 _buildClickableText(c['content'] as String),
                               ],
@@ -1793,7 +2068,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                     },
                   ),
 
-                  // ۷. سابقه تغییرات (فقط برای مدیران کل نمایش داده می‌شود)
+                  // ۷. سابقه تغییرات (فقط برای مدیران کل)
                   if (isSuperAdmin) ...[
                     const Divider(height: 24),
                     ExpansionTile(
@@ -1893,6 +2168,48 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 ),
               ),
 
+            // نوار پیش‌نمایش ریپلای بالای کادر پیام
+            if (isEditable && _replyingTo != null)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withAlpha(110),
+                  border: Border(top: BorderSide(color: cs.outlineVariant)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.reply_rounded, size: 16, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${tr('در پاسخ به', 'Replying to')} ${_replyingTo!['author_name'] ?? ''}',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: cs.primary),
+                          ),
+                          Text(
+                            (_replyingTo!['content'] ?? '').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () => setState(() => _replyingTo = null),
+                    ),
+                  ],
+                ),
+              ),
+
             if (isEditable)
               Container(
                 padding: const EdgeInsets.all(10),
@@ -1908,9 +2225,10 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                         style: const TextStyle(fontSize: 12.5),
                         onSubmitted: (_) => _addComment(task),
                         decoration: InputDecoration(
-                          hintText: tr(
-                              'نوشتن پیام... (برای منشن @ بزنید)',
-                              'Write a comment... (@ to mention)'),
+                          hintText: _replyingTo != null
+                              ? tr('نوشتن پاسخ...', 'Write a reply...')
+                              : tr('نوشتن پیام... (برای منشن @ بزنید)',
+                                  'Write a comment... (@ to mention)'),
                           hintStyle: hintStyle,
                           border: const OutlineInputBorder(),
                           isDense: true,
