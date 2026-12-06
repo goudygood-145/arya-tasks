@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "813117544832",
+    "project_id": "ha-tasks-857eb",
+    "storage_bucket": "ha-tasks-857eb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:813117544832:android:d7ed71b5e31447047f8965",
+        "android_client_info": {
+          "package_name": "com.example.arya_tasks"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBiQIv_-nIuWGB-ZUFuiA-YozS7B2Z6WFA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
