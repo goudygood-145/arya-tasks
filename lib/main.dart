@@ -51,20 +51,224 @@ class AryaTasksApp extends StatelessWidget {
   }
 }
 
-class AuthGate extends StatelessWidget {
+const String appWebRedirectUrl = 'https://goudygood-145.github.io/arya-tasks/';
+
+bool isStrongAppPassword(String pass) {
+  if (pass.length < 8) return false;
+  final hasUpper = RegExp(r'[A-Z]').hasMatch(pass);
+  final hasLower = RegExp(r'[a-z]').hasMatch(pass);
+  final hasDigit = RegExp(r'[0-9]').hasMatch(pass);
+  final hasSymbol =
+      RegExp(r'''[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~`;']''').hasMatch(pass);
+  return hasUpper && hasLower && hasDigit && hasSymbol;
+}
+
+class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<AuthState>(
-      stream: supabase.auth.onAuthStateChange,
-      builder: (context, snapshot) {
-        final session = snapshot.data?.session ?? supabase.auth.currentSession;
-        if (session != null) {
-          return const HomeScreen();
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  bool _isRecoveryMode = false;
+  Session? _session;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = supabase.auth.currentSession;
+    _authSub = supabase.auth.onAuthStateChange.listen((data) {
+      if (!mounted) return;
+      setState(() {
+        _session = data.session;
+        if (data.event == AuthChangeEvent.passwordRecovery) {
+          _isRecoveryMode = true;
+        } else if (data.event == AuthChangeEvent.signedOut) {
+          _isRecoveryMode = false;
         }
-        return const AuthScreen();
-      },
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isRecoveryMode && _session != null) {
+      return ResetPasswordScreen(
+        onDone: () {
+          if (mounted) setState(() => _isRecoveryMode = false);
+        },
+      );
+    }
+    if (_session != null) {
+      return const HomeScreen();
+    }
+    return const AuthScreen();
+  }
+}
+
+class ResetPasswordScreen extends StatefulWidget {
+  final VoidCallback onDone;
+  const ResetPasswordScreen({super.key, required this.onDone});
+
+  @override
+  State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
+}
+
+class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
+  final newPassCtrl = TextEditingController();
+  final confirmPassCtrl = TextEditingController();
+  bool obscure = true;
+  bool saving = false;
+
+  @override
+  void dispose() {
+    newPassCtrl.dispose();
+    confirmPassCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveNewPassword() async {
+    final p1 = newPassCtrl.text.trim();
+    final p2 = confirmPassCtrl.text.trim();
+
+    if (!isStrongAppPassword(p1)) {
+      _showMsg(tr(
+        'رمز عبور باید حداقل ۸ کاراکتر و شامل حروف بزرگ و کوچک انگلیسی، عدد و علامت (مثل @#\$) باشد.',
+        'Password must be 8+ chars with uppercase, lowercase, number, and symbol.',
+      ));
+      return;
+    }
+    if (p1 != p2) {
+      _showMsg(tr('رمز عبور جدید و تکرار آن یکسان نیستند.',
+          'Passwords do not match.'));
+      return;
+    }
+
+    setState(() => saving = true);
+    try {
+      await supabase.auth.updateUser(UserAttributes(password: p1));
+      _showMsg(tr('رمز عبور شما با موفقیت تغییر کرد.',
+          'Password updated successfully.'));
+      widget.onDone();
+    } on AuthException catch (e) {
+      _showMsg('${tr('خطا:', 'Error:')} ${e.message}');
+    } catch (e) {
+      _showMsg('$e');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  void _showMsg(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: cs.surfaceContainerLow,
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Card(
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.lock_reset_rounded, size: 56, color: cs.primary),
+                    const SizedBox(height: 12),
+                    Text(
+                      tr('تعیین رمز عبور جدید', 'Set New Password'),
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      tr(
+                        'لطفاً رمز عبور جدید حساب خود را وارد کنید.',
+                        'Please enter your new password.',
+                      ),
+                      style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 20),
+                    TextField(
+                      controller: newPassCtrl,
+                      obscureText: obscure,
+                      textDirection: TextDirection.ltr,
+                      decoration: InputDecoration(
+                        labelText: tr('رمز عبور جدید', 'New Password'),
+                        helperText: tr(
+                          'حداقل ۸ کاراکتر شامل حروف بزرگ و کوچک انگلیسی، عدد و علامت (مثل @#\$)',
+                          'Min 8 chars: uppercase, lowercase, number & symbol (@#\$)',
+                        ),
+                        helperMaxLines: 2,
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscure
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () => setState(() => obscure = !obscure),
+                        ),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: confirmPassCtrl,
+                      obscureText: obscure,
+                      textDirection: TextDirection.ltr,
+                      onSubmitted: (_) => _saveNewPassword(),
+                      decoration: InputDecoration(
+                        labelText: tr('تکرار رمز عبور جدید', 'Confirm New Password'),
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton(
+                        onPressed: saving ? null : _saveNewPassword,
+                        child: saving
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : Text(tr('ذخیره رمز جدید و ورود', 'Save Password')),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -94,14 +298,81 @@ class _AuthScreenState extends State<AuthScreen> {
     super.dispose();
   }
 
-  bool _isStrongPassword(String pass) {
-    if (pass.length < 8) return false;
-    final hasUpper = RegExp(r'[A-Z]').hasMatch(pass);
-    final hasLower = RegExp(r'[a-z]').hasMatch(pass);
-    final hasDigit = RegExp(r'[0-9]').hasMatch(pass);
-    final hasSymbol =
-        RegExp(r'''[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~`;']''').hasMatch(pass);
-    return hasUpper && hasLower && hasDigit && hasSymbol;
+  Future<void> _forgotPasswordDialog() async {
+    final resetEmailCtrl = TextEditingController(text: emailCtrl.text.trim());
+    bool sending = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(tr('بازیابی رمز عبور', 'Reset Password')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                tr(
+                  'ایمیل حساب خود را وارد کنید تا لینک تغییر رمز عبور برایتان ارسال شود.',
+                  'Enter your email to receive a password reset link.',
+                ),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: resetEmailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                textDirection: TextDirection.ltr,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: tr('ایمیل', 'Email'),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: sending ? null : () => Navigator.pop(ctx),
+              child: Text(tr('انصراف', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: sending
+                  ? null
+                  : () async {
+                      final mail = resetEmailCtrl.text.trim();
+                      if (mail.isEmpty || !mail.contains('@')) {
+                        _showMsg(tr('لطفاً ایمیل معتبر وارد کنید.',
+                            'Enter a valid email.'));
+                        return;
+                      }
+                      setD(() => sending = true);
+                      try {
+                        await supabase.auth.resetPasswordForEmail(
+                          mail,
+                          redirectTo: appWebRedirectUrl,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        _showMsg(tr(
+                          'لینک تغییر رمز به ایمیل «$mail» ارسال شد. روی لینک داخل ایمیل بزنید تا صفحه تعیین رمز جدید باز شود.',
+                          'Password reset link sent to $mail.',
+                        ));
+                      } on AuthException catch (e) {
+                        setD(() => sending = false);
+                        _showMsg('${tr('خطا:', 'Error:')} ${e.message}');
+                      } catch (e) {
+                        setD(() => sending = false);
+                        _showMsg('$e');
+                      }
+                    },
+              child: Text(sending
+                  ? tr('در حال ارسال...', 'Sending...')
+                  : tr('ارسال لینک بازیابی', 'Send Link')),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _submit() async {
@@ -131,7 +402,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ));
         return;
       }
-      if (!_isStrongPassword(pass)) {
+      if (!isStrongAppPassword(pass)) {
         _showMsg(tr(
           'رمز عبور ضعیف است! باید حداقل ۸ کاراکتر و شامل حروف بزرگ، حروف کوچک انگلیسی، عدد و علامت (مثل @#\$) باشد.',
           'Password must be 8+ chars with uppercase, lowercase, number, and symbol.',
@@ -308,7 +579,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         border: const OutlineInputBorder(),
                       ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
                       height: 48,
@@ -326,7 +597,16 @@ class _AuthScreenState extends State<AuthScreen> {
                                 : tr('ثبت‌نام و ارسال ایمیل تأیید', 'Sign Up')),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    if (isLogin) ...[
+                      const SizedBox(height: 6),
+                      TextButton(
+                        onPressed: _forgotPasswordDialog,
+                        child: Text(
+                          tr('رمز عبور را فراموش کرده‌اید؟', 'Forgot password?'),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
                     TextButton(
                       onPressed: () => setState(() => isLogin = !isLogin),
                       child: Text(
