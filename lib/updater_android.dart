@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'core.dart';
 
 const int currentBuildNumber =
@@ -24,7 +26,6 @@ Future<void> _cleanupDownloadedApk() async {
 Future<void> checkForAndroidUpdate(BuildContext context) async {
   if (!Platform.isAndroid) return;
 
-  // به محض باز شدن برنامه (از جمله پس از اتمام نصب/آپدیت)، فایل APK قبلی پاک می‌شود
   await _cleanupDownloadedApk();
 
   if (currentBuildNumber <= 0) return;
@@ -69,12 +70,37 @@ Future<void> _showUpdateDialog(
     barrierDismissible: false,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) {
+        Future<void> openInBrowser() async {
+          final sep = apkUrl.contains('?') ? '&' : '?';
+          final uri = Uri.parse(
+              '$apkUrl${sep}t=${DateTime.now().millisecondsSinceEpoch}');
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+
         Future<void> startDownloadAndInstall() async {
           setD(() {
             downloading = true;
             progress = 0.0;
             errorText = null;
           });
+
+          // بررسی و درخواست مجوز نصب برنامه در اندروید
+          final installPerm = await Permission.requestInstallPackages.status;
+          if (!installPerm.isGranted) {
+            final reqRes = await Permission.requestInstallPackages.request();
+            if (!reqRes.isGranted) {
+              if (ctx.mounted) {
+                setD(() {
+                  downloading = false;
+                  errorText = tr(
+                    'لطفاً در صفحه تنظیماتی که باز می‌شود، اجازه «نصب برنامه‌های ناشناس» را برای H.A. Tasks فعال کنید و سپس دوباره «دانلود و نصب» را بزنید.',
+                    'Please allow "Install unknown apps" for H.A. Tasks, then tap Download & Install again.',
+                  );
+                });
+              }
+              return;
+            }
+          }
 
           HttpClient? client;
           try {
@@ -84,8 +110,12 @@ Future<void> _showUpdateDialog(
               await apkFile.delete();
             }
 
+            final sep = apkUrl.contains('?') ? '&' : '?';
+            final freshUrl =
+                '$apkUrl${sep}t=${DateTime.now().millisecondsSinceEpoch}';
+
             client = HttpClient();
-            final req = await client.getUrl(Uri.parse(apkUrl));
+            final req = await client.getUrl(Uri.parse(freshUrl));
             final resp = await req.close();
             if (resp.statusCode != 200) {
               throw 'HTTP ${resp.statusCode}';
@@ -106,20 +136,19 @@ Future<void> _showUpdateDialog(
             await sink.close();
             client.close();
 
-            if (ctx.mounted) Navigator.pop(ctx);
-
             final openRes = await OpenFilex.open(
               apkFile.path,
               type: 'application/vnd.android.package-archive',
             );
-            if (openRes.type != ResultType.done && context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    '${tr('خطا در باز کردن نصب‌کننده:', 'Installer error:')} ${openRes.message}',
-                  ),
-                ),
-              );
+
+            if (openRes.type == ResultType.done) {
+              if (ctx.mounted) Navigator.pop(ctx);
+            } else if (ctx.mounted) {
+              setD(() {
+                downloading = false;
+                errorText =
+                    '${tr('گوشی اجازه باز کردن نصب‌کننده را نداد:', 'Installer could not open:')} ${openRes.message}';
+              });
             }
           } catch (e) {
             client?.close();
@@ -150,8 +179,8 @@ Future<void> _showUpdateDialog(
             children: [
               Text(
                 tr(
-                  'نسخه جدید (بیلد ${toPersianDigits(remoteBuild.toString())}) منتشر شده است. با زدن دکمه زیر، فایل به‌صورت خودکار دانلود و نصب می‌شود و پس از آپدیت برای اشغال نکردن حافظه پاک خواهد شد.',
-                  'A new version (Build #$remoteBuild) is available. It will download, install, and delete the installer file automatically after updating.',
+                  'نسخه جدید (بیلد ${toPersianDigits(remoteBuild.toString())}) منتشر شده است. با زدن دکمه زیر، فایل به‌صورت خودکار دانلود و نصب می‌شود.',
+                  'A new version (Build #$remoteBuild) is available. Tap below to download and install automatically.',
                 ),
               ),
               if (downloading) ...[
@@ -168,10 +197,16 @@ Future<void> _showUpdateDialog(
                 ),
               ],
               if (errorText != null) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Text(
                   errorText!,
                   style: const TextStyle(color: Colors.red, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: openInBrowser,
+                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                  label: Text(tr('دانلود مستقیم از مرورگر', 'Download in Browser')),
                 ),
               ],
             ],
