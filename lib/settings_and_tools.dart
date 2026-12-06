@@ -238,6 +238,56 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                           : tr('ذخیره نام و آی‌دی', 'Save Profile')),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.lock_reset_rounded, size: 18),
+                      label: Text(
+                        tr('تغییر رمز عبور (با تأیید ایمیل)',
+                            'Change Password (Email Verification)'),
+                      ),
+                      onPressed: () async {
+                        final myEmail = supabase.auth.currentUser?.email ?? '';
+                        if (myEmail.isEmpty) return;
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: Text(tr('تغییر رمز عبور', 'Change Password')),
+                            content: Text(
+                              tr(
+                                'لینک تأیید تغییر رمز عبور به ایمیل «$myEmail» ارسال شود؟ پس از کلیک روی لینک داخل ایمیل، صفحه تعیین رمز جدید برایتان باز می‌شود.',
+                                'Send password change verification link to $myEmail?',
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: Text(tr('انصراف', 'Cancel')),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(tr('ارسال ایمیل تأیید', 'Send Email')),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok != true) return;
+                        try {
+                          await supabase.auth.resetPasswordForEmail(
+                            myEmail,
+                            redirectTo: 'https://goudygood-145.github.io/arya-tasks/',
+                          );
+                          _showMsg(tr(
+                            'لینک تغییر رمز به ایمیل «$myEmail» ارسال شد. لطفاً صندوق ورودی یا Spam را بررسی کنید.',
+                            'Verification link sent to $myEmail.',
+                          ));
+                        } catch (e) {
+                          _showMsg('$e');
+                        }
+                      },
+                    ),
+                  ),
                   const Divider(height: 28),
                   Text(
                     tr('ظاهر، رنگ‌بندی و زبان', 'Appearance & Language'),
