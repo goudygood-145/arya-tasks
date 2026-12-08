@@ -1120,6 +1120,36 @@ Future<List<JsonRow>> _fetchAllRows(
 
   Future<void> _refreshTasks() async {
     try {
+      if (selectedListId != null) {
+        final listTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('list_id', selectedListId!)
+            .isFilter('deleted_at', null)
+            .order('created_at', ascending: false);
+        final taskRows = List<JsonRow>.from(listTasks);
+        final taskIds = taskRows.map((t) => t['id'] as String).toList();
+        final listSubs = taskIds.isEmpty
+            ? <JsonRow>[]
+            : List<JsonRow>.from(await supabase
+                .from('subtasks')
+                .select()
+                .inFilter('task_id', taskIds));
+        if (mounted) {
+          setState(() {
+            final otherTasks = _allTasks
+                .where((t) => t['list_id'] != selectedListId)
+                .toList();
+            _allTasks = [...taskRows, ...otherTasks];
+            final taskIdSet = taskIds.toSet();
+            final otherSubs = _allSubtasks
+                .where((s) => !taskIdSet.contains(s['task_id']))
+                .toList();
+            _allSubtasks = [...listSubs, ...otherSubs];
+          });
+        }
+        return;
+      }
       final results = await Future.wait([
         _fetchAllRows('tasks',
             orderBy: 'created_at', ascending: false, excludeDeleted: true),
