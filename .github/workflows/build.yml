@@ -9,6 +9,14 @@ on:
         description: 'ساخت نسخه جدید اندروید و ارسال پیغام آپدیت به کاربران؟'
         type: boolean
         default: true
+        notify_users_update:
+          description: 'ارسال نوتیفیکیشن آپدیت جدید به همه کاربران (وب و موبایل)؟'
+          type: boolean
+          default: true
+        update_notes:
+          description: 'توضیح کوتاه تغییرات این نسخه (اختیاری)'
+          type: string
+          default: ''
 
 permissions:
   contents: write
@@ -298,3 +306,74 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+        notify-update:
+    needs: [build-android, build-and-deploy-web]
+    if: >-
+      always() &&
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.notify_users_update == 'true' &&
+      needs.build-and-deploy-web.result == 'success' &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: 'https://kvkgyrifhqiukgjkojyx.supabase.co'
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      ANDROID_PUBLISHED: ${{ github.event.inputs.publish_android_update }}
+      UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
+      BUILD_NUM: ${{ github.run_number }}
+    steps:
+      - name: Send Update Notification to All Active Users
+        run: |
+          python3 - << 'EOF'
+          import json, os, urllib.request
+
+          url = os.environ['SUPABASE_URL'].rstrip('/')
+          key = os.environ['SUPABASE_SERVICE_KEY'].strip()
+          android_pub = os.environ.get('ANDROID_PUBLISHED', 'false') == 'true'
+          notes = os.environ.get('UPDATE_NOTES', '').strip()
+          build_num = os.environ.get('BUILD_NUM', '')
+
+          headers = {'apikey': key, 'User-Agent': 'HA-Tasks-Build/1.0'}
+          if key.startswith('eyJ'):
+              headers['Authorization'] = f'Bearer {key}'
+
+          req = urllib.request.Request(
+              f"{url}/rest/v1/profiles?select=id,is_active",
+              headers=headers,
+          )
+          with urllib.request.urlopen(req) as resp:
+              profiles = json.loads(resp.read().decode('utf-8'))
+
+          active_ids = [p['id'] for p in profiles if p.get('is_active') is not False]
+          if not active_ids:
+              print("No active users found.")
+              raise SystemExit(0)
+
+          if android_pub:
+              title = f"نسخه جدید H.A. Tasks منتشر شد (بیلد {build_num})"
+              default_body = "برای دریافت آخرین تغییرات، در موبایل روی این اعلان بزنید و در وب کلیدهای Ctrl + F5 را بزنید."
+          else:
+              title = f"بروزرسانی نسخه وب H.A. Tasks (بیلد {build_num})"
+              default_body = "تغییرات جدید نسخه وب اعمال شد. لطفاً کلیدهای Ctrl + F5 را بزنید."
+
+          body = f"{notes}\n{default_body}" if notes else default_body
+
+          rows = [
+              {"user_id": uid, "title": title, "body": body, "is_read": False}
+              for uid in active_ids
+          ]
+
+          req = urllib.request.Request(
+              f"{url}/rest/v1/notifications",
+              data=json.dumps(rows).encode('utf-8'),
+              headers={
+                  **headers,
+                  'Content-Type': 'application/json',
+                  'Prefer': 'return=minimal',
+              },
+              method='POST',
+          )
+          urllib.request.urlopen(req)
+          print(f"Sent update notification to {len(rows)} users.")
+          EOF
