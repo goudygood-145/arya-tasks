@@ -12,6 +12,13 @@ Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
 
 bool _fcmInitialized = false;
 
+bool _isUpdateRemoteMessage(RemoteMessage msg) {
+  final title = (msg.notification?.title ?? '').toLowerCase();
+  return title.contains('نسخه جدید') ||
+      title.contains('بروزرسانی') ||
+      title.contains('update');
+}
+
 Future<void> _saveFcmToken(String? token) async {
   if (token == null || token.isEmpty) return;
   final uid = supabase.auth.currentUser?.id;
@@ -27,7 +34,8 @@ Future<void> _saveFcmToken(String? token) async {
 }
 
 Future<void> initAndroidPushNotifications({
-  required void Function(String? listId, String? taskId) onNotificationTap,
+  required void Function(String? listId, String? taskId, bool isUpdate)
+      onNotificationTap,
 }) async {
   if (!Platform.isAndroid) return;
   try {
@@ -46,6 +54,7 @@ Future<void> initAndroidPushNotifications({
         onNotificationTap(
           (lid != null && lid.isNotEmpty) ? lid : null,
           (tid != null && tid.isNotEmpty) ? tid : null,
+          _isUpdateRemoteMessage(msg),
         );
       });
 
@@ -56,6 +65,7 @@ Future<void> initAndroidPushNotifications({
         onNotificationTap(
           (lid != null && lid.isNotEmpty) ? lid : null,
           (tid != null && tid.isNotEmpty) ? tid : null,
+          _isUpdateRemoteMessage(initialMsg),
         );
       }
     }
