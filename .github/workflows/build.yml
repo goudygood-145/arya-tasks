@@ -9,14 +9,14 @@ on:
         description: 'ساخت نسخه جدید اندروید و ارسال پیغام آپدیت به کاربران؟'
         type: boolean
         default: true
-        notify_users_update:
-          description: 'ارسال نوتیفیکیشن آپدیت جدید به همه کاربران (وب و موبایل)؟'
-          type: boolean
-          default: true
-        update_notes:
-          description: 'توضیح کوتاه تغییرات این نسخه (اختیاری)'
-          type: string
-          default: ''
+      notify_users_update:
+        description: 'ارسال نوتیفیکیشن آپدیت جدید به همه کاربران (وب و موبایل)؟'
+        type: boolean
+        default: true
+      update_notes:
+        description: 'توضیح کوتاه تغییرات این نسخه (اختیاری)'
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -307,7 +307,7 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-        notify-update:
+  notify-update:
     needs: [build-android, build-and-deploy-web]
     if: >-
       always() &&
