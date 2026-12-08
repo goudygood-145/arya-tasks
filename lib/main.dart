@@ -3974,6 +3974,7 @@ Future<void> _showMembersDialog() async {
               ],
             )
           : AppBar(
+              titleSpacing: isDesktop ? null : 4,
               title: showSearch
                   ? TextField(
                       controller: searchCtrl,
@@ -3987,86 +3988,222 @@ Future<void> _showMembersDialog() async {
                       ),
                       onChanged: (v) => setState(() => searchQuery = v),
                     )
-                  : Text(_getHeaderTitle()),
+                  : Text(
+                      _getHeaderTitle(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: isDesktop ? 18 : 16),
+                    ),
               actions: [
-                IconButton(
-                  tooltip: tr('انتخاب چندتایی', 'Multi-select'),
-                  icon: const Icon(Icons.checklist_rtl_rounded),
-                  onPressed: () => setState(() => selectionMode = true),
-                ),
-                IconButton(
-                  tooltip: tr('جستجو', 'Search'),
-                  icon: Icon(showSearch ? Icons.close : Icons.search_rounded),
-                  onPressed: () {
-                    setState(() {
-                      showSearch = !showSearch;
-                      if (!showSearch) {
+                if (showSearch)
+                  IconButton(
+                    tooltip: tr('بستن جستجو', 'Close search'),
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      setState(() {
+                        showSearch = false;
                         searchCtrl.clear();
                         searchQuery = '';
-                      }
-                    });
-                  },
-                ),
-                PopupMenuButton<String>(
-                  tooltip: tr('مرتب‌سازی', 'Sort'),
-                  icon: const Icon(Icons.sort_rounded),
-                  onSelected: (v) => appSettings.setSortBy(v),
-                  itemBuilder: (_) => [
-                    CheckedPopupMenuItem(
-                      value: 'manual',
-                      checked: sortBy == 'manual',
-                      child: Text(tr('ترتیب دستی (درگ)', 'Manual Order')),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: 'created',
-                      checked: sortBy == 'created',
-                      child: Text(tr('جدیدترین‌ها', 'Newest')),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: 'due',
-                      checked: sortBy == 'due',
-                      child: Text(tr('تاریخ سررسید', 'Due Date')),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: 'priority',
-                      checked: sortBy == 'priority',
-                      child: Text(tr('اولویت', 'Priority')),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: 'starred',
-                      checked: sortBy == 'starred',
-                      child: Text(tr('ستاره‌دارها', 'Starred')),
-                    ),
-                  ],
-                ),
-                StreamBuilder<List<JsonRow>>(
-                  stream: _notificationsStream,
-                  builder: (ctx, nSnap) {
-                    final unread = (nSnap.data ?? [])
-                        .where((n) => n['is_read'] != true)
-                        .length;
-                    return IconButton(
-                      tooltip: tr('اعلان‌ها', 'Notifications'),
-                      onPressed: () => _showNotificationsDialog(allTags),
-                      icon: Badge(
-                        isLabelVisible: unread > 0,
-                        label: Text(toPersianDigits(unread.toString())),
-                        child: const Icon(Icons.notifications_outlined),
-                      ),
-                    );
-                  },
-                ),
-                if (selectedListId != null)
-                  TextButton.icon(
-                    style:
-                        TextButton.styleFrom(foregroundColor: cs.onPrimary),
-                    onPressed: _showMembersDialog,
-                    icon: const Icon(Icons.group_add_outlined),
-                    label: Text(
-                      toPersianDigits(currentListMembers.length.toString()),
-                    ),
+                      });
+                    },
+                  )
+                else if (isDesktop) ...[
+                  IconButton(
+                    tooltip: tr('انتخاب چندتایی', 'Multi-select'),
+                    icon: const Icon(Icons.checklist_rtl_rounded),
+                    onPressed: () => setState(() => selectionMode = true),
                   ),
-                const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: tr('جستجو', 'Search'),
+                    icon: const Icon(Icons.search_rounded),
+                    onPressed: () => setState(() => showSearch = true),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: tr('مرتب‌سازی', 'Sort'),
+                    icon: const Icon(Icons.sort_rounded),
+                    onSelected: (v) => appSettings.setSortBy(v),
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                        value: 'manual',
+                        checked: sortBy == 'manual',
+                        child: Text(tr('ترتیب دستی (درگ)', 'Manual Order')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'created',
+                        checked: sortBy == 'created',
+                        child: Text(tr('جدیدترین‌ها', 'Newest')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'due',
+                        checked: sortBy == 'due',
+                        child: Text(tr('تاریخ سررسید', 'Due Date')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'priority',
+                        checked: sortBy == 'priority',
+                        child: Text(tr('اولویت', 'Priority')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'starred',
+                        checked: sortBy == 'starred',
+                        child: Text(tr('ستاره‌دارها', 'Starred')),
+                      ),
+                    ],
+                  ),
+                  StreamBuilder<List<JsonRow>>(
+                    stream: _notificationsStream,
+                    builder: (ctx, nSnap) {
+                      final unread = (nSnap.data ?? [])
+                          .where((n) => n['is_read'] != true)
+                          .length;
+                      return IconButton(
+                        tooltip: tr('اعلان‌ها', 'Notifications'),
+                        onPressed: () => _showNotificationsDialog(allTags),
+                        icon: Badge(
+                          isLabelVisible: unread > 0,
+                          label: Text(toPersianDigits(unread.toString())),
+                          child: const Icon(Icons.notifications_outlined),
+                        ),
+                      );
+                    },
+                  ),
+                  if (selectedListId != null)
+                    TextButton.icon(
+                      style:
+                          TextButton.styleFrom(foregroundColor: cs.onPrimary),
+                      onPressed: _showMembersDialog,
+                      icon: const Icon(Icons.group_add_outlined),
+                      label: Text(
+                        toPersianDigits(currentListMembers.length.toString()),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                ] else ...[
+                  // حالت موبایل: نوار خلوت با زنگوله و منوی سه‌نقطه
+                  StreamBuilder<List<JsonRow>>(
+                    stream: _notificationsStream,
+                    builder: (ctx, nSnap) {
+                      final unread = (nSnap.data ?? [])
+                          .where((n) => n['is_read'] != true)
+                          .length;
+                      return IconButton(
+                        tooltip: tr('اعلان‌ها', 'Notifications'),
+                        onPressed: () => _showNotificationsDialog(allTags),
+                        icon: Badge(
+                          isLabelVisible: unread > 0,
+                          label: Text(toPersianDigits(unread.toString())),
+                          child: const Icon(Icons.notifications_outlined),
+                        ),
+                      );
+                    },
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: tr('گزینه‌های بیشتر', 'More options'),
+                    icon: const Icon(Icons.more_vert_rounded),
+                    onSelected: (action) {
+                      if (action == 'search') {
+                        setState(() => showSearch = true);
+                      } else if (action == 'members') {
+                        _showMembersDialog();
+                      } else if (action == 'select') {
+                        setState(() => selectionMode = true);
+                      } else if (action == 'sort') {
+                        showModalBottomSheet(
+                          context: context,
+                          builder: (sheetCtx) => SafeArea(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.sort_rounded, size: 20),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        tr('مرتب‌سازی کارها', 'Sort Tasks'),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(),
+                                ...[
+                                  ('manual', tr('ترتیب دستی (درگ)', 'Manual Order')),
+                                  ('created', tr('جدیدترین‌ها', 'Newest')),
+                                  ('due', tr('تاریخ سررسید', 'Due Date')),
+                                  ('priority', tr('اولویت', 'Priority')),
+                                  ('starred', tr('ستاره‌دارها', 'Starred')),
+                                ].map(
+                                  (opt) => ListTile(
+                                    dense: true,
+                                    title: Text(opt.$2),
+                                    trailing: sortBy == opt.$1
+                                        ? Icon(Icons.check_rounded,
+                                            color: cs.primary)
+                                        : null,
+                                    onTap: () {
+                                      appSettings.setSortBy(opt.$1);
+                                      Navigator.pop(sheetCtx);
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'search',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.search_rounded, size: 20),
+                            const SizedBox(width: 10),
+                            Text(tr('جستجو', 'Search')),
+                          ],
+                        ),
+                      ),
+                      if (selectedListId != null)
+                        PopupMenuItem(
+                          value: 'members',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.group_add_outlined, size: 20),
+                              const SizedBox(width: 10),
+                              Text(
+                                '${tr('اعضای لیست', 'List Members')} (${toPersianDigits(currentListMembers.length.toString())})',
+                              ),
+                            ],
+                          ),
+                        ),
+                      PopupMenuItem(
+                        value: 'select',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.checklist_rtl_rounded, size: 20),
+                            const SizedBox(width: 10),
+                            Text(tr('انتخاب چندتایی', 'Multi-select')),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'sort',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.sort_rounded, size: 20),
+                            const SizedBox(width: 10),
+                            Text(tr('مرتب‌سازی', 'Sort')),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
       drawer: isDesktop
