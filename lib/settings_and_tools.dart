@@ -307,6 +307,35 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                           : tr('ذخیره نام و آی‌دی', 'Save Profile')),
                     ),
                   ),
+                  if (_statusMsg != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _statusIsError
+                            ? Colors.red.shade50
+                            : Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _statusIsError
+                              ? Colors.red.shade400
+                              : Colors.green.shade400,
+                        ),
+                      ),
+                      child: Text(
+                        _statusMsg!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: _statusIsError
+                              ? Colors.red.shade900
+                              : Colors.green.shade900,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
