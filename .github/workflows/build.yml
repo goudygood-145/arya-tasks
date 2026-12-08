@@ -103,13 +103,44 @@ jobs:
           EOF
           fi
 
-      - name: Generate Android files, Font & Green H.A. Logo
+      - name: Generate Android files, Firebase, Font & Green H.A. Logo
         run: |
           flutter create . --platforms=android
           git checkout -- pubspec.yaml lib/
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"\/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           sed -i 's/<\/application>/<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="H.A. Tasks"/' android/app/src/main/AndroidManifest.xml
+          python3 - << 'EOF'
+          import os, re, shutil
+
+          if os.path.exists("google-services.json"):
+              shutil.copy("google-services.json", "android/app/google-services.json")
+              print("Copied google-services.json to android/app/")
+
+              for path in ["android/settings.gradle.kts", "android/settings.gradle"]:
+                  if os.path.exists(path):
+                      with open(path, "r", encoding="utf-8") as f:
+                          txt = f.read()
+                      if "com.google.gms.google-services" not in txt:
+                          line = '    id("com.google.gms.google-services") version "4.4.2" apply false\n' if path.endswith(".kts") else '    id "com.google.gms.google-services" version "4.4.2" apply false\n'
+                          txt = re.sub(r'(plugins\s*\{\s*\n)', r'\1' + line, txt, count=1)
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(txt)
+                          print(f"Updated {path}")
+
+              for path in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+                  if os.path.exists(path):
+                      with open(path, "r", encoding="utf-8") as f:
+                          txt = f.read()
+                      if "com.google.gms.google-services" not in txt:
+                          line = '    id("com.google.gms.google-services")\n' if path.endswith(".kts") else '    id "com.google.gms.google-services"\n'
+                          txt = re.sub(r'(plugins\s*\{\s*\n)', r'\1' + line, txt, count=1)
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(txt)
+                          print(f"Updated {path}")
+          else:
+              print("WARNING: google-services.json not found in repo root!")
+          EOF
           mkdir -p assets/fonts
           curl -fL "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Regular.ttf" -o assets/fonts/Vazirmatn-Regular.ttf
           curl -fL "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Bold.ttf" -o assets/fonts/Vazirmatn-Bold.ttf
@@ -142,6 +173,7 @@ jobs:
             --target-platform android-arm,android-arm64 \
             --build-number=${{ github.run_number }} \
             --dart-define=APP_BUILD_NUMBER=${{ github.run_number }}
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/HA-Tasks.apk
 
       - name: Publish Latest Android Release to Supabase
         env:
@@ -169,11 +201,11 @@ jobs:
           except Exception:
               pass
 
-          with open('build/app/outputs/flutter-apk/app-release.apk', 'rb') as f:
+          with open('build/app/outputs/flutter-apk/HA-Tasks.apk', 'rb') as f:
               apk_bytes = f.read()
 
           req = urllib.request.Request(
-              f"{url}/storage/v1/object/app-releases/app-release.apk",
+              f"{url}/storage/v1/object/app-releases/HA-Tasks.apk",
               data=apk_bytes,
               headers={
                   **headers,
@@ -185,7 +217,7 @@ jobs:
           )
           urllib.request.urlopen(req)
 
-          apk_public_url = f"{url}/storage/v1/object/public/app-releases/app-release.apk?v={build_num}"
+          apk_public_url = f"{url}/storage/v1/object/public/app-releases/HA-Tasks.apk?v={build_num}"
           version_data = json.dumps({"build": build_num, "apk_url": apk_public_url}).encode('utf-8')
           req = urllib.request.Request(
               f"{url}/storage/v1/object/app-releases/version.json",
@@ -199,14 +231,14 @@ jobs:
               method='POST',
           )
           urllib.request.urlopen(req)
-          print(f"Published Build #{build_num} to Supabase successfully.")
+          print(f"Published HA-Tasks.apk Build #{build_num} to Supabase successfully.")
           EOF
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: HA-Tasks-Android-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: HA-Tasks
+          path: build/app/outputs/flutter-apk/HA-Tasks.apk
 
   build-and-deploy-web:
     runs-on: ubuntu-latest
