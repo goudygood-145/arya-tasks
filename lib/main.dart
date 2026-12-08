@@ -673,6 +673,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Set<String> selectedListIds = {};
 
   bool loadingLists = true;
+  bool _restoredLastList = false;
+  bool showCompletedTasks = false;
   int totalStorageUsedBytes = 0;
 
   final quickAddCtrl = TextEditingController();
@@ -982,21 +984,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ..subscribe();
   }
 
-  Future<List<JsonRow>> _fetchAllRows(
+Future<List<JsonRow>> _fetchAllRows(
     String table, {
     String? orderBy,
     bool ascending = false,
+    bool excludeDeleted = false,
   }) async {
     final all = <JsonRow>[];
     const pageSize = 1000;
     int from = 0;
     while (true) {
-      final query = supabase.from(table).select();
-      final List data = orderBy != null
-          ? await query
-              .order(orderBy, ascending: ascending)
-              .range(from, from + pageSize - 1)
-          : await query.range(from, from + pageSize - 1);
+      final List data = excludeDeleted
+          ? (orderBy != null
+              ? await supabase
+                  .from(table)
+                  .select()
+                  .isFilter('deleted_at', null)
+                  .order(orderBy, ascending: ascending)
+                  .range(from, from + pageSize - 1)
+              : await supabase
+                  .from(table)
+                  .select()
+                  .isFilter('deleted_at', null)
+                  .range(from, from + pageSize - 1))
+          : (orderBy != null
+              ? await supabase
+                  .from(table)
+                  .select()
+                  .order(orderBy, ascending: ascending)
+                  .range(from, from + pageSize - 1)
+              : await supabase
+                  .from(table)
+                  .select()
+                  .range(from, from + pageSize - 1));
       if (data.isEmpty) break;
       all.addAll(data.map((e) => JsonRow.from(e)));
       if (data.length < pageSize) break;
@@ -1050,7 +1070,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _refreshTasks() async {
     try {
       final results = await Future.wait([
-        _fetchAllRows('tasks', orderBy: 'created_at', ascending: false),
+        _fetchAllRows('tasks',
+            orderBy: 'created_at', ascending: false, excludeDeleted: true),
         _fetchAllRows('subtasks'),
       ]);
       if (mounted) {
@@ -1065,7 +1086,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _loadInitialData({bool silent = false}) async {
     if (!silent) setState(() => loadingLists = true);
     try {
-      final profData = await supabase.from('profiles').select();
+      final prefs = await SharedPreferences.getInstance();
+
+      // دریافت هم‌زمان پروفایل‌ها، نقش‌ها و لیست‌ها برای کاهش زمان انتظار
+      final results = await Future.wait<dynamic>([
+        supabase.from('profiles').select(),
+        supabase
+            .from('list_members')
+            .select('list_id, role')
+            .eq('user_id', currentUserId),
+        supabase.from('lists').select().order('created_at', ascending: true),
+      ]);
+
+      final profData = results[0] as List;
+      final memData = results[1] as List;
+      final listData = results[2] as List;
+
       final map = <String, JsonRow>{};
       for (final p in profData) {
         map[p['id'] as String] = JsonRow.from(p);
@@ -1076,25 +1112,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
 
-      final memData = await supabase
-          .from('list_members')
-          .select('list_id, role')
-          .eq('user_id', currentUserId);
       final roleMap = <String, String>{};
       for (final m in memData) {
         roleMap[m['list_id'] as String] = m['role'] as String;
       }
 
-      final listData = await supabase
-          .from('lists')
-          .select()
-          .order('created_at', ascending: true);
+      final loadedLists = List<JsonRow>.from(listData);
+
+      // در اولین ورود، آخرین لیست بازدیدشده (یا اولین لیست) را باز کن
+      if (!silent && !_restoredLastList) {
+        _restoredLastList = true;
+        final savedListId = prefs.getString('last_selected_list_id');
+        final savedFilter = prefs.getString('last_smart_filter');
+        if (savedListId != null &&
+            loadedLists.any((l) => l['id'] == savedListId)) {
+          selectedListId = savedListId;
+          smartFilter = 'all';
+        } else if (savedFilter != null && savedFilter.isNotEmpty) {
+          selectedListId = null;
+          smartFilter = savedFilter;
+        } else if (loadedLists.isNotEmpty) {
+          selectedListId = loadedLists.first['id'] as String;
+          smartFilter = 'all';
+        }
+      }
 
       if (!mounted) return;
       setState(() {
         profilesMap = map;
         myListRoles = roleMap;
-        lists = List<JsonRow>.from(listData);
+        lists = loadedLists;
         if (quickAddTargetListId != null &&
             !lists.any((l) => l['id'] == quickAddTargetListId)) {
           quickAddTargetListId = null;
@@ -1104,10 +1151,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         loadingLists = false;
       });
 
-      if (selectedListId != null) {
-        await _loadMembers(selectedListId!);
+      // بارگذاری سریع فقط کارهای همین لیستِ بازشده تا صفحه بلافاصله نمایش داده شود
+      if (!silent && selectedListId != null) {
+        final fastTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('list_id', selectedListId!)
+            .isFilter('deleted_at', null)
+            .order('created_at', ascending: false);
+        if (mounted && _allTasks.isEmpty) {
+          setState(() {
+            _allTasks = List<JsonRow>.from(fastTasks);
+          });
+        }
+        unawaited(_loadMembers(selectedListId!));
+      } else if (selectedListId != null) {
+        unawaited(_loadMembers(selectedListId!));
       }
-      await _refreshTasks();
+
+      // دریافت بقیه کارها و زیروظایف در پس‌زمینه بدون معطل کردن کاربر
+      unawaited(_refreshTasks());
     } catch (e) {
       if (mounted) {
         setState(() => loadingLists = false);
@@ -1139,8 +1202,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selectedTaskIds.clear();
     });
     if (listId != null) _loadMembers(listId);
+    SharedPreferences.getInstance().then((p) {
+      if (listId != null) {
+        p.setString('last_selected_list_id', listId);
+        p.remove('last_smart_filter');
+      } else {
+        p.remove('last_selected_list_id');
+        p.setString('last_smart_filter', filter);
+      }
+    });
   }
-
   void _toggleListSelection(String listId) {
     setState(() {
       if (selectedListIds.contains(listId)) {
@@ -3331,23 +3402,42 @@ Future<void> _showMembersDialog() async {
                           },
                         ),
                         if (doneTasks.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            child: Text(
-                              '${tr('انجام‌شده‌ها', 'Completed')} (${toPersianDigits(doneTasks.length.toString())})',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: cs.onSurfaceVariant,
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setState(
+                                () => showCompletedTasks = !showCompletedTasks),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 10, horizontal: 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    showCompletedTasks
+                                        ? Icons.expand_less_rounded
+                                        : Icons.expand_more_rounded,
+                                    size: 20,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${tr('انجام‌شده‌ها', 'Completed')} (${toPersianDigits(doneTasks.length.toString())})',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
-                          ...doneTasks.map((t) => _taskCard(
-                                t,
-                                isDesktop,
-                                subtasksByTask[t['id']] ?? [],
-                                listTitleMap,
-                                allTags,
-                              )),
+                          if (showCompletedTasks)
+                            ...doneTasks.map((t) => _taskCard(
+                                  t,
+                                  isDesktop,
+                                  subtasksByTask[t['id']] ?? [],
+                                  listTitleMap,
+                                  allTags,
+                                )),
                         ],
                       ],
                     ),
