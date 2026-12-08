@@ -9,6 +9,7 @@ import 'core.dart';
 import 'settings_and_tools.dart';
 import 'task_detail.dart';
 import 'updater_stub.dart' if (dart.library.io) 'updater_android.dart';
+import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -723,8 +724,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _checkAndroidPermissions();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       checkForAndroidUpdate(context);
+      initAndroidPushNotifications(
+        onNotificationTap: (lid, tid) {
+          _navigateToNotificationTarget(lid, tid);
+        },
+      );
     });
   }
+
+  OverlayEntry? _topNotifOverlay;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -736,6 +744,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _topNotifOverlay?.remove();
+    _topNotifOverlay = null;
     WidgetsBinding.instance.removeObserver(this);
     appSettings.removeListener(_onSettingsChanged);
     _sessionSub?.cancel();
@@ -745,6 +755,131 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     quickAddCtrl.dispose();
     searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _navigateToNotificationTarget(String? lid, String? tid) async {
+    await _loadInitialData(silent: true);
+    if (!mounted) return;
+    final allTags = _allTasks
+        .where((t) => t['deleted_at'] == null)
+        .expand((t) => List<String>.from((t['tags'] as List?) ?? []))
+        .toSet()
+        .toList();
+    if (lid != null && lists.any((l) => l['id'] == lid)) {
+      _selectList(lid);
+    }
+    if (tid != null) {
+      _openTaskById(tid, allTags);
+    }
+  }
+
+  void _showTopNotificationBanner({
+    required String title,
+    required String body,
+    String? notifId,
+    String? listId,
+    String? taskId,
+  }) {
+    if (!mounted) return;
+    _topNotifOverlay?.remove();
+    final cs = Theme.of(context).colorScheme;
+    final entry = OverlayEntry(
+      builder: (ctx) => Positioned(
+        top: MediaQuery.of(ctx).padding.top + 12,
+        left: 14,
+        right: 14,
+        child: Material(
+          elevation: 10,
+          borderRadius: BorderRadius.circular(14),
+          color: cs.inverseSurface,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () async {
+              _topNotifOverlay?.remove();
+              _topNotifOverlay = null;
+              if (notifId != null) {
+                await supabase
+                    .from('notifications')
+                    .update({'is_read': true}).eq('id', notifId);
+              }
+              await _navigateToNotificationTarget(listId, taskId);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(Icons.notifications_active_rounded,
+                      color: cs.inversePrimary, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            color: cs.onInverseSurface,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                        if (body.isNotEmpty)
+                          Text(
+                            body,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: cs.onInverseSurface.withAlpha(210),
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (listId != null || taskId != null)
+                    TextButton(
+                      onPressed: () async {
+                        _topNotifOverlay?.remove();
+                        _topNotifOverlay = null;
+                        if (notifId != null) {
+                          await supabase
+                              .from('notifications')
+                              .update({'is_read': true}).eq('id', notifId);
+                        }
+                        await _navigateToNotificationTarget(listId, taskId);
+                      },
+                      child: Text(
+                        tr('مشاهده', 'View'),
+                        style: TextStyle(
+                            color: cs.inversePrimary,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close,
+                        size: 18, color: cs.onInverseSurface),
+                    onPressed: () {
+                      _topNotifOverlay?.remove();
+                      _topNotifOverlay = null;
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _topNotifOverlay = entry;
+    Overlay.of(context, rootOverlay: true).insert(entry);
+    Future.delayed(const Duration(seconds: 6), () {
+      if (_topNotifOverlay == entry) {
+        entry.remove();
+        _topNotifOverlay = null;
+      }
+    });
   }
 
   Future<void> _onIncomingNotification(JsonRow notif) async {
@@ -761,54 +896,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _loadInitialData(silent: true);
     if (!mounted) return;
 
-    final title =
-        (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString();
-    final body = (notif['body'] ?? '').toString();
-    final lid = notif['list_id'] as String?;
-    final tid = notif['task_id'] as String?;
-    final allTags = _allTasks
-        .where((t) => t['deleted_at'] == null)
-        .expand((t) => List<String>.from((t['tags'] as List?) ?? []))
-        .toSet()
-        .toList();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 6),
-        behavior: SnackBarBehavior.floating,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-            if (body.isNotEmpty)
-              Text(body, maxLines: 2, overflow: TextOverflow.ellipsis),
-          ],
-        ),
-        action: (lid != null || tid != null)
-            ? SnackBarAction(
-                label: tr('مشاهده', 'View'),
-                onPressed: () async {
-                  if (notif['id'] != null) {
-                    await supabase
-                        .from('notifications')
-                        .update({'is_read': true}).eq('id', notif['id']);
-                  }
-                  await _loadInitialData(silent: true);
-                  if (!mounted) return;
-                  if (lid != null && lists.any((l) => l['id'] == lid)) {
-                    _selectList(lid);
-                  }
-                  if (tid != null) {
-                    _openTaskById(tid, allTags);
-                  }
-                },
-              )
-            : null,
-      ),
+    _showTopNotificationBanner(
+      title: (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString(),
+      body: (notif['body'] ?? '').toString(),
+      notifId: notif['id'] as String?,
+      listId: notif['list_id'] as String?,
+      taskId: notif['task_id'] as String?,
     );
   }
-
   void _setupRealtimeSync() {
     _realtimeChannel = supabase.channel('ha_tasks_live_sync')
       ..onPostgresChanges(
@@ -1083,6 +1178,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               existingTags: allTags,
               canEdit: canEdit,
               onStorageChanged: _refreshStorage,
+              onTaskChanged: _refreshTasks,
               onDeleted: () {
                 Navigator.pop(context);
                 _refreshTasks();
@@ -3847,6 +3943,7 @@ Future<void> _showMembersDialog() async {
                       existingTags: allTags,
                       canEdit: _canEditList(selectedTaskListId),
                       onStorageChanged: _refreshStorage,
+                      onTaskChanged: _refreshTasks,
                       onClose: () => setState(() => selectedTaskId = null),
                       onDeleted: () {
                         setState(() => selectedTaskId = null);
