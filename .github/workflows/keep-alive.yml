@@ -2,16 +2,35 @@ name: Keep Supabase Alive
 
 on:
   schedule:
-    # هر ۵ روز یک‌بار ساعت ۸ صبح به وقت جهانی اجرا می‌شود
-    - cron: '0 8 */5 * *'
+    - cron: '0 9 */3 * *'
   workflow_dispatch:
 
 jobs:
-  ping:
+  ping-supabase:
     runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: 'https://kvkgyrifhqiukgjkojyx.supabase.co'
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
     steps:
-      - name: Ping Supabase
+      - name: Ping Supabase Database
         run: |
-          curl -f -s -o /dev/null -w "%{http_code}\n" \
-            "https://kvkgyrifhqiukgjkojyx.supabase.co/rest/v1/" \
-            -H "apikey: sb_publishable_fClXOE3GkV3Gj8VeVTPMSQ_erzUihwc"
+          if [ -z "$SUPABASE_SERVICE_KEY" ]; then
+            echo "Error: SUPABASE_SERVICE_KEY secret is empty!"
+            exit 1
+          fi
+
+          if [[ "$SUPABASE_SERVICE_KEY" == eyJ* ]]; then
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "apikey: $SUPABASE_SERVICE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+              "$SUPABASE_URL/rest/v1/lists?select=id&limit=1")
+          else
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "apikey: $SUPABASE_SERVICE_KEY" \
+              "$SUPABASE_URL/rest/v1/lists?select=id&limit=1")
+          fi
+
+          echo "HTTP Status: $HTTP_CODE"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
