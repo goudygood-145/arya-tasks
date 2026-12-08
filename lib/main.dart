@@ -727,8 +727,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       checkForAndroidUpdate(context);
       initAndroidPushNotifications(
-        onNotificationTap: (lid, tid) {
-          _navigateToNotificationTarget(lid, tid);
+        onNotificationTap: (lid, tid, isUpdate) {
+          if (isUpdate) {
+            checkForAndroidUpdate(context);
+          } else {
+            _navigateToNotificationTarget(lid, tid);
+          }
         },
       );
     });
@@ -884,6 +888,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _showWebUpdateDialog(String title, String body) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.system_update_alt_rounded,
+                color: Color(0xFF16A34A)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(title)),
+          ],
+        ),
+        content: Text(
+          '${body.isNotEmpty ? '$body\n\n' : ''}${tr('برای اعمال تغییرات جدید، کلیدهای Ctrl + F5 را بزنید (یا صفحه مرورگر را رفرش کنید).', 'Press Ctrl + F5 (or refresh the page) to apply the new update.')}',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('متوجه شدم', 'OK')),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _onIncomingNotification(JsonRow notif) async {
     if (notif['user_id'] != currentUserId) return;
     if (appSettings.soundEnabled) {
@@ -895,12 +925,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (_) {}
     }
 
+    final title =
+        (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString();
+    final body = (notif['body'] ?? '').toString();
+    final isAppUpdate =
+        title.contains('نسخه جدید') || title.contains('بروزرسانی نسخه وب');
+
+    if (isAppUpdate) {
+      if (notif['id'] != null) {
+        await supabase
+            .from('notifications')
+            .update({'is_read': true}).eq('id', notif['id']);
+      }
+      if (!mounted) return;
+      if (kIsWeb) {
+        _showWebUpdateDialog(title, body);
+      } else {
+        await checkForAndroidUpdate(context);
+      }
+      return;
+    }
+
     await _loadInitialData(silent: true);
     if (!mounted) return;
 
     _showTopNotificationBanner(
-      title: (notif['title'] ?? tr('اعلان جدید', 'New Notification')).toString(),
-      body: (notif['body'] ?? '').toString(),
+      title: title,
+      body: body,
       notifId: notif['id'] as String?,
       listId: notif['list_id'] as String?,
       taskId: notif['task_id'] as String?,
