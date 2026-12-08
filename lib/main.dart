@@ -1082,6 +1082,10 @@ Future<List<JsonRow>> _fetchAllRows(
       final status = await Permission.notification.status;
       if (status.isDenied || status.isPermanentlyDenied) {
         await Permission.notification.request();
+        final batStatus = await Permission.ignoreBatteryOptimizations.status;
+        if (!batStatus.isGranted) {
+         await Permission.ignoreBatteryOptimizations.request();
+        }
       }
     } catch (_) {}
   }
