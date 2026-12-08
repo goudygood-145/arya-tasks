@@ -115,8 +115,36 @@ jobs:
         run: |
           flutter create . --platforms=android
           git checkout -- pubspec.yaml lib/
-          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"\/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"\/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"\/>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           sed -i 's/<\/application>/<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<\/application>/<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="ha_tasks_high"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
+          cat << 'KTEOF' > android/app/src/main/kotlin/com/example/arya_tasks/MainActivity.kt
+          package com.example.arya_tasks
+
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.os.Build
+          import android.os.Bundle
+          import io.flutter.embedding.android.FlutterActivity
+
+          class MainActivity : FlutterActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+               super.onCreate(savedInstanceState)
+               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                   val channel = NotificationChannel(
+                       "ha_tasks_high",
+                       "اعلان‌های فوری H.A. Tasks",
+                       NotificationManager.IMPORTANCE_HIGH
+                   ).apply {
+                       description = "اعلان پیام‌ها، منشن‌ها و تغییرات کارها"
+                       enableVibration(true)
+                   }
+                   val manager = getSystemService(NotificationManager::class.java)
+                   manager?.createNotificationChannel(channel)
+               }
+           }
+          }
+          KTEOF
           sed -i 's/android:label="[^"]*"/android:label="H.A. Tasks"/' android/app/src/main/AndroidManifest.xml
           python3 - << 'EOF'
           import os, re, shutil
