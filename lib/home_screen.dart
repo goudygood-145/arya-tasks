@@ -14,8 +14,10 @@ import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
 
 part 'home_ui.dart';
 
-const int _currentAppBuild = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
-const String _currentUpdateNotes = String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
+const int _currentAppBuild =
+    int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
+const String _currentUpdateNotes =
+    String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -32,7 +34,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Map<String, String> myListRoles = {};
   List<JsonRow> currentListMembers = [];
 
-  // شمارنده‌های دقیق مستقیم از دیتابیس (رفع کندی و عدد اشتباه)
+  // شمارنده‌های دقیق مستقیم از دیتابیس
   Map<String, int> _listOpenCounts = {};
   int _countAllOpen = 0;
   int _countStarred = 0;
@@ -45,7 +47,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? starredListFilterId;
   String? selectedTaskId;
   String searchQuery = '';
-  bool showSearch = false;
+  bool isSearching = false;
   String get sortBy => appSettings.sortBy;
 
   // انتخاب چندتایی کارها و لیست‌ها (پشتیبانی از Ctrl و Shift)
@@ -495,7 +497,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() => totalStorageUsedBytes = used);
   }
 
-  // دریافت شمارنده‌های دقیق هر لیست مستقیم از دیتابیس بدون دانلود کل تسک‌ها
   Future<void> _refreshCounts() async {
     try {
       final res = await supabase.rpc('get_task_counts');
@@ -516,7 +517,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  // بارگذاری فوق‌سریع فقط کارهای لیستِ بازشده (یا فیلتر هوشمند فعال)
   Future<void> _loadVisibleTasks({bool silent = false}) async {
     if (!silent && mounted) setState(() => loadingTasks = true);
     try {
