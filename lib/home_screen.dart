@@ -1,7 +1,5 @@
-import 'dart:convert';
-const int _currentAppBuild = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
-const String _currentUpdateNotes = String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +13,9 @@ import 'updater_stub.dart' if (dart.library.io) 'updater_android.dart';
 import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
 
 part 'home_ui.dart';
+
+const int _currentAppBuild = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
+const String _currentUpdateNotes = String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
