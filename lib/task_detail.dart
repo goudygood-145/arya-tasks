@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'core.dart';
 
@@ -46,19 +47,29 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   final subtaskCtrl = TextEditingController();
   final commentCtrl = TextEditingController();
   final tagCtrl = TextEditingController();
+  final ScrollController _chatScrollCtrl = ScrollController();
 
   bool uploadingFile = false;
   List<JsonRow> listMembers = [];
   String? loadedListId;
   String? selectedSubtaskAssignee;
 
-  // داده‌های کش‌شده در حافظه (بدون پرش و لود تکراری هنگام اسکرول)
+  // داده‌های کش‌شده در حافظه (بدون پرش و لود تکراری)
   JsonRow? _taskData;
   bool _loadingTask = true;
   List<JsonRow> _subtasks = [];
   List<JsonRow> _attachments = [];
   List<JsonRow> _comments = [];
   List<JsonRow> _logs = [];
+
+  // انتخاب چندتایی سابتسک‌ها (پشتیبانی از Ctrl و Shift)
+  final Set<String> _selectedSubtaskIds = {};
+  int? _lastSubtaskIndex;
+
+  // مدیریت پیام‌های خوانده‌نشده (گوی سبز)
+  final Set<String> _visibleUnreadCommentIds = {};
+  bool _initialUnreadCaptured = false;
+  Timer? _markReadTimer;
 
   StreamSubscription<List<JsonRow>>? _taskSub;
   StreamSubscription<List<JsonRow>>? _subtasksSub;
@@ -88,6 +99,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.taskId != widget.taskId) {
       _cancelStreams();
+      _markReadTimer?.cancel();
       setState(() {
         _taskData = null;
         _loadingTask = true;
@@ -99,6 +111,10 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         listMembers = [];
         _replyingTo = null;
         _mentionQuery = null;
+        _selectedSubtaskIds.clear();
+        _lastSubtaskIndex = null;
+        _visibleUnreadCommentIds.clear();
+        _initialUnreadCaptured = false;
       });
       _bindStreams();
     }
@@ -110,6 +126,38 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     _attachmentsSub?.cancel();
     _commentsSub?.cancel();
     _logsSub?.cancel();
+  }
+
+  void _scrollChatToBottom({bool animated = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_chatScrollCtrl.hasClients) return;
+      final target = _chatScrollCtrl.position.maxScrollExtent;
+      if (animated) {
+        _chatScrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _chatScrollCtrl.jumpTo(target);
+      }
+    });
+  }
+
+  void _scheduleMarkCommentsRead() {
+    _markReadTimer?.cancel();
+    _markReadTimer = Timer(const Duration(milliseconds: 2200), () async {
+      if (!mounted) return;
+      try {
+        await supabase.rpc('mark_task_comments_read', params: {
+          'p_task_id': widget.taskId,
+          'p_user_name': currentUserName,
+        });
+      } catch (_) {}
+      if (mounted && _visibleUnreadCommentIds.isNotEmpty) {
+        setState(() => _visibleUnreadCommentIds.clear());
+      }
+    });
   }
 
   void _bindStreams() {
@@ -137,7 +185,17 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         .eq('task_id', tid)
         .order('created_at', ascending: true)
         .listen((rows) {
-      if (mounted) setState(() => _subtasks = rows);
+      if (!mounted) return;
+      final sorted = List<JsonRow>.from(rows)
+        ..sort((a, b) {
+          final oa = (a['sort_order'] as num?)?.toInt() ?? 0;
+          final ob = (b['sort_order'] as num?)?.toInt() ?? 0;
+          if (oa != ob) return oa.compareTo(ob);
+          return (a['created_at'] ?? '')
+              .toString()
+              .compareTo((b['created_at'] ?? '').toString());
+        });
+      setState(() => _subtasks = sorted);
     });
 
     _attachmentsSub = supabase
@@ -155,7 +213,37 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         .eq('task_id', tid)
         .order('created_at', ascending: true)
         .listen((rows) {
-      if (mounted) setState(() => _comments = rows);
+      if (!mounted) return;
+      final prevLen = _comments.length;
+
+      // شناسایی پیام‌های خوانده‌نشده برای نمایش گوی سبز
+      final newUnread = <String>[];
+      for (final c in rows) {
+        final cid = c['id'] as String;
+        final senderId = c['user_id'] as String?;
+        if (senderId == currentUid) continue;
+        final readBy = (c['read_by'] is Map) ? (c['read_by'] as Map) : {};
+        if (!readBy.containsKey(currentUid)) {
+          newUnread.add(cid);
+        }
+      }
+
+      setState(() {
+        _comments = rows;
+        if (!_initialUnreadCaptured) {
+          _initialUnreadCaptured = true;
+          _visibleUnreadCommentIds.addAll(newUnread);
+        } else if (newUnread.isNotEmpty) {
+          _visibleUnreadCommentIds.addAll(newUnread);
+        }
+      });
+
+      if (newUnread.isNotEmpty) {
+        _scheduleMarkCommentsRead();
+      }
+      if (rows.length != prevLen) {
+        _scrollChatToBottom(animated: prevLen > 0);
+      }
     });
 
     if (isSuperAdmin) {
@@ -172,11 +260,13 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
 
   @override
   void dispose() {
+    _markReadTimer?.cancel();
     _cancelStreams();
     commentCtrl.removeListener(_onCommentTextChanged);
     subtaskCtrl.dispose();
     commentCtrl.dispose();
     tagCtrl.dispose();
+    _chatScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -274,6 +364,169 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         listId: task['list_id'] as String?,
       );
     }
+  }
+
+  // جابجایی سابتسک‌ها با درگ‌اند‌دراپ و ذخیره دائمی در دیتابیس
+  Future<void> _reorderSubtasks(int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex == newIndex) return;
+    setState(() {
+      final item = _subtasks.removeAt(oldIndex);
+      _subtasks.insert(newIndex, item);
+      for (int i = 0; i < _subtasks.length; i++) {
+        _subtasks[i]['sort_order'] = i;
+      }
+    });
+    for (int i = 0; i < _subtasks.length; i++) {
+      await supabase
+          .from('subtasks')
+          .update({'sort_order': i}).eq('id', _subtasks[i]['id']);
+    }
+    widget.onTaskChanged?.call();
+  }
+
+  // انتخاب چندتایی سابتسک‌ها با Ctrl و Shift
+  void _handleSubtaskTap(int index, String subId) {
+    final isCtrl = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (!isCtrl && !isShift && _selectedSubtaskIds.isEmpty) return;
+
+    setState(() {
+      if (isShift && _lastSubtaskIndex != null) {
+        final start =
+            _lastSubtaskIndex! < index ? _lastSubtaskIndex! : index;
+        final end = _lastSubtaskIndex! > index ? _lastSubtaskIndex! : index;
+        for (int i = start; i <= end; i++) {
+          _selectedSubtaskIds.add(_subtasks[i]['id'] as String);
+        }
+      } else {
+        if (_selectedSubtaskIds.contains(subId)) {
+          _selectedSubtaskIds.remove(subId);
+        } else {
+          _selectedSubtaskIds.add(subId);
+        }
+        _lastSubtaskIndex = index;
+      }
+    });
+  }
+
+  Future<void> _bulkDeleteSelectedSubtasks(JsonRow task) async {
+    if (_selectedSubtaskIds.isEmpty) return;
+    final ids = _selectedSubtaskIds.toList();
+    setState(() => _selectedSubtaskIds.clear());
+    await supabase.from('subtasks').delete().inFilter('id', ids);
+    await logActivity(widget.taskId, currentUserName,
+        '${toPersianDigits(ids.length.toString())} زیروظیفه را حذف کرد');
+    widget.onTaskChanged?.call();
+  }
+
+  Future<void> _bulkToggleSelectedSubtasks(bool done) async {
+    if (_selectedSubtaskIds.isEmpty) return;
+    final ids = _selectedSubtaskIds.toList();
+    setState(() => _selectedSubtaskIds.clear());
+    if (done) await playTickSound();
+    await supabase.from('subtasks').update({
+      'is_completed': done,
+      'completed_by': done ? currentUid : null,
+      'completed_by_name': done ? currentUserName : '',
+      'completed_at': done ? DateTime.now().toUtc().toIso8601String() : null,
+    }).inFilter('id', ids);
+    widget.onTaskChanged?.call();
+  }
+
+  // نمایش جزئیات بازدیدکنندگان پیام (مثل تلگرام)
+  void _showCommentReadDetails(JsonRow comment) {
+    final rawReadBy =
+        (comment['read_by'] is Map) ? Map<String, dynamic>.from(comment['read_by']) : {};
+    final senderId = comment['user_id'] as String?;
+    rawReadBy.remove(senderId);
+
+    final readers = rawReadBy.entries.toList()
+      ..sort((a, b) {
+        final ta = (a.value is Map ? a.value['read_at'] : '').toString();
+        final tb = (b.value is Map ? b.value['read_at'] : '').toString();
+        return tb.compareTo(ta);
+      });
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        title: Row(
+          children: [
+            const Icon(Icons.done_all_rounded, color: Color(0xFF16A34A)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${tr('دیده شده توسط', 'Read by')} (${toPersianDigits(readers.length.toString())})',
+                style: const TextStyle(fontSize: 15),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${tr('زمان ارسال:', 'Sent:')} ${formatAppDate(comment['created_at'] as String?, withTime: true)}',
+                style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+              ),
+              const Divider(height: 16),
+              if (readers.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    tr('هنوز فرد دیگری این پیام را ندیده است.',
+                        'No one else has seen this message yet.'),
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: readers.length,
+                    itemBuilder: (_, i) {
+                      final entry = readers[i];
+                      final info = entry.value is Map
+                          ? Map<String, dynamic>.from(entry.value)
+                          : <String, dynamic>{};
+                      final name = (info['name'] ??
+                              widget.profilesMap[entry.key]?['full_name'] ??
+                              'همکار')
+                          .toString();
+                      final readAt = info['read_at'] as String?;
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.done_all_rounded,
+                            size: 16, color: Color(0xFF16A34A)),
+                        title: Text(name, style: const TextStyle(fontSize: 13)),
+                        subtitle: Text(
+                          formatAppDate(readAt, withTime: true),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('بستن', 'Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _editTaskTitleDialog(JsonRow task) async {
@@ -804,6 +1057,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       'task_id': widget.taskId,
       'title': text,
       'assigned_to': assignee,
+      'sort_order': _subtasks.length,
     });
     await logActivity(
         widget.taskId, currentUserName, 'زیروظیفه «$text» اضافه کرد');
@@ -1144,6 +1398,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     final subPercent =
         _subtasks.isEmpty ? 0.0 : (doneSubCount / _subtasks.length);
 
+    final firstUnreadIndex = _comments
+        .indexWhere((c) => _visibleUnreadCommentIds.contains(c['id']));
+
     return Column(
       children: [
         if (widget.onClose != null)
@@ -1248,7 +1505,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                   ),
                 ),
 
-                // ۲. زیروظایف (چک‌لیست)
+                // ۲. زیروظایف (چک‌لیست با درگ‌اند‌دراپ و انتخاب Ctrl/Shift)
                 Card(
                   elevation: 0,
                   color: cs.surfaceContainerLowest,
@@ -1280,6 +1537,50 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                               ),
                           ],
                         ),
+                        if (_selectedSubtaskIds.isNotEmpty && isEditable) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '${toPersianDigits(_selectedSubtaskIds.length.toString())} ${tr('انتخاب شده', 'selected')}',
+                                  style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                                const Spacer(),
+                                IconButton(
+                                  tooltip: tr('تیک همه', 'Check all'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.done_all,
+                                      size: 17, color: Colors.green),
+                                  onPressed: () =>
+                                      _bulkToggleSelectedSubtasks(true),
+                                ),
+                                IconButton(
+                                  tooltip: tr('حذف انتخاب‌شده‌ها', 'Delete'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.delete_outline,
+                                      size: 17, color: Colors.red),
+                                  onPressed: () =>
+                                      _bulkDeleteSelectedSubtasks(task),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.close, size: 16),
+                                  onPressed: () => setState(
+                                      () => _selectedSubtaskIds.clear()),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         if (_subtasks.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           ClipRRect(
@@ -1354,129 +1655,186 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                           ),
                           const SizedBox(height: 6),
                         ],
-                        ..._subtasks.map((s) {
-                          final done = s['is_completed'] == true;
-                          final subAssigneeId = s['assigned_to'] as String?;
-                          final subAssigneeName = subAssigneeId != null
-                              ? (widget.profilesMap[subAssigneeId]
-                                      ?['full_name'] ??
-                                  '')
-                              : '';
-                          final compBy =
-                              (s['completed_by_name'] ?? '').toString();
-                          final compAt = formatAppDate(
-                              s['completed_at'] as String?,
-                              withTime: true);
+                        ReorderableListView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          buildDefaultDragHandles: false,
+                          itemCount: _subtasks.length,
+                          onReorder: isEditable
+                              ? _reorderSubtasks
+                              : (_, __) {},
+                          itemBuilder: (_, i) {
+                            final s = _subtasks[i];
+                            final sid = s['id'] as String;
+                            final done = s['is_completed'] == true;
+                            final isSelected =
+                                _selectedSubtaskIds.contains(sid);
+                            final subAssigneeId = s['assigned_to'] as String?;
+                            final subAssigneeName = subAssigneeId != null
+                                ? (widget.profilesMap[subAssigneeId]
+                                        ?['full_name'] ??
+                                    '')
+                                : '';
+                            final compBy =
+                                (s['completed_by_name'] ?? '').toString();
+                            final compAt = formatAppDate(
+                                s['completed_at'] as String?,
+                                withTime: true);
 
-                          return ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.compact,
-                            leading: Checkbox(
-                              visualDensity: VisualDensity.compact,
-                              value: done,
-                              onChanged: !isEditable
-                                  ? null
-                                  : (v) async {
-                                      final checked = v ?? false;
-                                      if (checked) await playTickSound();
-                                      await supabase.from('subtasks').update({
-                                        'is_completed': checked,
-                                        'completed_by':
-                                            checked ? currentUid : null,
-                                        'completed_by_name':
-                                            checked ? currentUserName : '',
-                                        'completed_at': checked
-                                            ? DateTime.now()
-                                                .toUtc()
-                                                .toIso8601String()
-                                            : null,
-                                      }).eq('id', s['id']);
-                                      await logActivity(
-                                        widget.taskId,
-                                        currentUserName,
-                                        checked
-                                            ? 'زیروظیفه «${s['title']}» را تیک زد'
-                                            : 'تیک زیروظیفه «${s['title']}» را برداشت',
-                                      );
-                                      await _notifyListMembers(
-                                        task,
-                                        title: checked
-                                            ? '$currentUserName ${tr('زیروظیفه‌ای را تیک زد', 'checked a subtask')}'
-                                            : '$currentUserName ${tr('تیک زیروظیفه‌ای را برداشت', 'unchecked a subtask')}',
-                                        body:
-                                            '${task['title']} ← ${s['title']}',
-                                      );
-                                      widget.onTaskChanged?.call();
-                                    },
-                            ),
-                            title: Text(
-                              s['title'] as String,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                decoration:
-                                    done ? TextDecoration.lineThrough : null,
-                              ),
-                            ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (subAssigneeName.toString().isNotEmpty)
-                                  Text(
-                                    '${tr('مسئول:', 'Assignee:')} $subAssigneeName',
-                                    style: TextStyle(
-                                        fontSize: 10.5, color: cs.primary),
-                                  ),
-                                if (done && compBy.isNotEmpty)
-                                  Text(
-                                    '${tr('تیک توسط:', 'Checked by:')} $compBy • $compAt',
-                                    style: const TextStyle(
-                                        fontSize: 10, color: Colors.green),
-                                  ),
-                              ],
-                            ),
-                            trailing: !isEditable
-                                ? null
-                                : Row(
+                            return Material(
+                              key: ValueKey(sid),
+                              color: isSelected
+                                  ? cs.primaryContainer.withAlpha(110)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _handleSubtaskTap(i, sid),
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  leading: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      IconButton(
-                                        tooltip: tr('ویرایش متن و مسئول',
-                                            'Edit subtask'),
+                                      if (isEditable)
+                                        ReorderableDragStartListener(
+                                          index: i,
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 2),
+                                            child: Icon(
+                                              Icons.drag_indicator_rounded,
+                                              size: 16,
+                                              color: cs.onSurfaceVariant
+                                                  .withAlpha(150),
+                                            ),
+                                          ),
+                                        ),
+                                      Checkbox(
                                         visualDensity: VisualDensity.compact,
-                                        icon: const Icon(Icons.edit_outlined,
-                                            size: 16),
-                                        onPressed: () =>
-                                            _editSubtaskDialog(task, s),
-                                      ),
-                                      IconButton(
-                                        tooltip: tr('حذف', 'Delete'),
-                                        visualDensity: VisualDensity.compact,
-                                        icon: const Icon(Icons.close,
-                                            size: 16, color: Colors.red),
-                                        onPressed: () async {
-                                          await supabase
-                                              .from('subtasks')
-                                              .delete()
-                                              .eq('id', s['id']);
-                                          await logActivity(
-                                              widget.taskId,
-                                              currentUserName,
-                                              'زیروظیفه «${s['title']}» را حذف کرد');
-                                          await _notifyListMembers(
-                                            task,
-                                            title:
-                                                '$currentUserName ${tr('زیروظیفه‌ای را حذف کرد', 'deleted a subtask')}',
-                                            body:
-                                                '${task['title']} ← ${s['title']}',
-                                          );
-                                          widget.onTaskChanged?.call();
-                                        },
+                                        value: done,
+                                        onChanged: !isEditable
+                                            ? null
+                                            : (v) async {
+                                                final checked = v ?? false;
+                                                if (checked) {
+                                                  await playTickSound();
+                                                }
+                                                await supabase
+                                                    .from('subtasks')
+                                                    .update({
+                                                  'is_completed': checked,
+                                                  'completed_by': checked
+                                                      ? currentUid
+                                                      : null,
+                                                  'completed_by_name': checked
+                                                      ? currentUserName
+                                                      : '',
+                                                  'completed_at': checked
+                                                      ? DateTime.now()
+                                                          .toUtc()
+                                                          .toIso8601String()
+                                                      : null,
+                                                }).eq('id', sid);
+                                                await logActivity(
+                                                  widget.taskId,
+                                                  currentUserName,
+                                                  checked
+                                                      ? 'زیروظیفه «${s['title']}» را تیک زد'
+                                                      : 'تیک زیروظیفه «${s['title']}» را برداشت',
+                                                );
+                                                await _notifyListMembers(
+                                                  task,
+                                                  title: checked
+                                                      ? '$currentUserName ${tr('زیروظیفه‌ای را تیک زد', 'checked a subtask')}'
+                                                      : '$currentUserName ${tr('تیک زیروظیفه‌ای را برداشت', 'unchecked a subtask')}',
+                                                  body:
+                                                      '${task['title']} ← ${s['title']}',
+                                                );
+                                                widget.onTaskChanged?.call();
+                                              },
                                       ),
                                     ],
                                   ),
-                          );
-                        }),
+                                  title: Text(
+                                    s['title'] as String,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      decoration: done
+                                          ? TextDecoration.lineThrough
+                                          : null,
+                                    ),
+                                  ),
+                                  subtitle: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (subAssigneeName.toString().isNotEmpty)
+                                        Text(
+                                          '${tr('مسئول:', 'Assignee:')} $subAssigneeName',
+                                          style: TextStyle(
+                                              fontSize: 10.5,
+                                              color: cs.primary),
+                                        ),
+                                      if (done && compBy.isNotEmpty)
+                                        Text(
+                                          '${tr('تیک توسط:', 'Checked by:')} $compBy • $compAt',
+                                          style: const TextStyle(
+                                              fontSize: 10,
+                                              color: Colors.green),
+                                        ),
+                                    ],
+                                  ),
+                                  trailing: !isEditable
+                                      ? null
+                                      : Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              tooltip: tr(
+                                                  'ویرایش متن و مسئول',
+                                                  'Edit subtask'),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(
+                                                  Icons.edit_outlined,
+                                                  size: 16),
+                                              onPressed: () =>
+                                                  _editSubtaskDialog(task, s),
+                                            ),
+                                            IconButton(
+                                              tooltip: tr('حذف', 'Delete'),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(Icons.close,
+                                                  size: 16, color: Colors.red),
+                                              onPressed: () async {
+                                                await supabase
+                                                    .from('subtasks')
+                                                    .delete()
+                                                    .eq('id', sid);
+                                                await logActivity(
+                                                    widget.taskId,
+                                                    currentUserName,
+                                                    'زیروظیفه «${s['title']}» را حذف کرد');
+                                                await _notifyListMembers(
+                                                  task,
+                                                  title:
+                                                      '$currentUserName ${tr('زیروظیفه‌ای را حذف کرد', 'deleted a subtask')}',
+                                                  body:
+                                                      '${task['title']} ← ${s['title']}',
+                                                );
+                                                widget.onTaskChanged?.call();
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ],
                     ),
                   ),
@@ -1563,7 +1921,304 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 ),
                 const SizedBox(height: 12),
 
-                // ۴. زمان‌بندی، اولویت، مسئول و برچسب‌ها
+                // ۴. باکس چت و گفت‌وگو (ارتفاع ثابت ۳-۴ پیام آخر + تیک تلگرامی + گوی سبز خوانده‌نشده)
+                Card(
+                  elevation: 0,
+                  color: cs.surfaceContainerLowest,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: cs.outlineVariant.withAlpha(150)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _sectionHeader(
+                                  tr('گفت‌وگو و چت (${toPersianDigits(_comments.length.toString())})',
+                                      'Chat (${_comments.length})'),
+                                  Icons.chat_bubble_outline_rounded,
+                                  cs),
+                            ),
+                            if (_visibleUnreadCommentIds.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF16A34A),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '${toPersianDigits(_visibleUnreadCommentIds.length.toString())} ${tr('جدید', 'new')}',
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          height: _comments.isEmpty ? 64 : 250,
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: cs.outlineVariant.withAlpha(110)),
+                          ),
+                          child: _comments.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    tr('هنوز پیامی ثبت نشده است.',
+                                        'No comments yet.'),
+                                    style: hintStyle,
+                                  ),
+                                )
+                              : ListView.builder(
+                                  controller: _chatScrollCtrl,
+                                  padding: const EdgeInsets.all(8),
+                                  itemCount: _comments.length,
+                                  itemBuilder: (_, i) {
+                                    final c = _comments[i];
+                                    final cid = c['id'] as String;
+                                    final uid = c['user_id'] as String?;
+                                    final sender = (c['author_name'] as String?)
+                                                ?.isNotEmpty ==
+                                            true
+                                        ? c['author_name'] as String
+                                        : (uid != null
+                                            ? (widget.profilesMap[uid]
+                                                    ?['full_name'] ??
+                                                'همکار')
+                                            : 'همکار سابق');
+                                    final isMe = uid == currentUid;
+                                    final rAuthor =
+                                        (c['reply_to_author'] ?? '').toString();
+                                    final rText =
+                                        (c['reply_to_text'] ?? '').toString();
+                                    final isUnread =
+                                        _visibleUnreadCommentIds.contains(cid);
+
+                                    final rawReadBy = (c['read_by'] is Map)
+                                        ? Map<String, dynamic>.from(
+                                            c['read_by'])
+                                        : <String, dynamic>{};
+                                    rawReadBy.remove(uid);
+                                    final readCount = rawReadBy.length;
+
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        if (i == firstUnreadIndex)
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                                vertical: 6),
+                                            child: Row(
+                                              children: [
+                                                const Expanded(
+                                                    child: Divider(
+                                                        color:
+                                                            Color(0xFF16A34A))),
+                                                Container(
+                                                  margin: const EdgeInsets
+                                                      .symmetric(horizontal: 8),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(
+                                                            0xFF16A34A)
+                                                        .withAlpha(30),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            10),
+                                                  ),
+                                                  child: Text(
+                                                    tr('پیام‌های خوانده‌نشده',
+                                                        'Unread messages'),
+                                                    style: const TextStyle(
+                                                      fontSize: 10.5,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color: Color(0xFF16A34A),
+                                                    ),
+                                                  ),
+                                                ),
+                                                const Expanded(
+                                                    child: Divider(
+                                                        color:
+                                                            Color(0xFF16A34A))),
+                                              ],
+                                            ),
+                                          ),
+                                        InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          onTap: () =>
+                                              _showCommentReadDetails(c),
+                                          child: Container(
+                                            margin: const EdgeInsets.only(
+                                                bottom: 6),
+                                            padding: const EdgeInsets.all(9),
+                                            decoration: BoxDecoration(
+                                              color: isMe
+                                                  ? cs.primaryContainer
+                                                  : cs.surface,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: isUnread
+                                                  ? Border.all(
+                                                      color: const Color(
+                                                          0xFF16A34A),
+                                                      width: 1.2)
+                                                  : null,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    if (isUnread) ...[
+                                                      const Icon(Icons.circle,
+                                                          size: 9,
+                                                          color: Color(
+                                                              0xFF16A34A)),
+                                                      const SizedBox(width: 5),
+                                                    ],
+                                                    Expanded(
+                                                      child: Text(
+                                                        sender.toString(),
+                                                        style: const TextStyle(
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                            fontSize: 11.5),
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      formatAppDate(
+                                                          c['created_at']
+                                                              as String?,
+                                                          withTime: true),
+                                                      style: TextStyle(
+                                                          fontSize: 9.5,
+                                                          color: cs
+                                                              .onSurfaceVariant),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Icon(
+                                                      readCount > 0
+                                                          ? Icons
+                                                              .done_all_rounded
+                                                          : Icons.done_rounded,
+                                                      size: 14,
+                                                      color: readCount > 0
+                                                          ? const Color(
+                                                              0xFF16A34A)
+                                                          : cs.onSurfaceVariant
+                                                              .withAlpha(160),
+                                                    ),
+                                                    if (isEditable) ...[
+                                                      const SizedBox(width: 4),
+                                                      InkWell(
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(12),
+                                                        onTap: () => setState(
+                                                            () =>
+                                                                _replyingTo = c),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .all(3),
+                                                          child: Icon(
+                                                              Icons
+                                                                  .reply_rounded,
+                                                              size: 15,
+                                                              color:
+                                                                  cs.primary),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ],
+                                                ),
+                                                if (rText.isNotEmpty) ...[
+                                                  const SizedBox(height: 5),
+                                                  Container(
+                                                    width: double.infinity,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 4),
+                                                    decoration: BoxDecoration(
+                                                      color: cs
+                                                          .surfaceContainerHighest
+                                                          .withAlpha(150),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              6),
+                                                      border: Border(
+                                                        right: BorderSide(
+                                                            color: cs.primary,
+                                                            width: 3),
+                                                      ),
+                                                    ),
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        if (rAuthor.isNotEmpty)
+                                                          Text(
+                                                            rAuthor,
+                                                            style: TextStyle(
+                                                              fontSize: 10,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .bold,
+                                                              color: cs.primary,
+                                                            ),
+                                                          ),
+                                                        Text(
+                                                          rText,
+                                                          maxLines: 2,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 10.5,
+                                                            color: cs
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                                const SizedBox(height: 4),
+                                                _buildClickableText(
+                                                    c['content'] as String),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // ۵. زمان‌بندی، اولویت، مسئول و برچسب‌ها
                 Card(
                   elevation: 0,
                   color: cs.surfaceContainerLowest,
@@ -1876,7 +2531,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 ),
                 const SizedBox(height: 12),
 
-                // ۵. فایل‌های ضمیمه
+                // ۶. فایل‌های ضمیمه
                 Card(
                   elevation: 0,
                   color: cs.surfaceContainerLowest,
@@ -1980,125 +2635,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
-
-                // ۶. گفت‌وگو و تبادل نظر (با قابلیت ریپلای و منشن)
-                _sectionHeader(
-                    tr('گفت‌وگو و چت (با @ منشن کنید)',
-                        'Chat & Comments (type @ to mention)'),
-                    Icons.chat_bubble_outline_rounded,
-                    cs),
-                const SizedBox(height: 8),
-                if (_comments.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Text(
-                      tr('هنوز پیامی ثبت نشده است.', 'No comments yet.'),
-                      style: hintStyle,
-                    ),
-                  )
-                else
-                  ..._comments.map((c) {
-                    final uid = c['user_id'] as String?;
-                    final sender =
-                        (c['author_name'] as String?)?.isNotEmpty == true
-                            ? c['author_name'] as String
-                            : (uid != null
-                                ? (widget.profilesMap[uid]?['full_name'] ??
-                                    'همکار')
-                                : 'همکار سابق');
-                    final isMe = uid == currentUid;
-                    final rAuthor = (c['reply_to_author'] ?? '').toString();
-                    final rText = (c['reply_to_text'] ?? '').toString();
-
-                    return Container(
-                      width: double.infinity,
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: isMe
-                            ? cs.primaryContainer
-                            : cs.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  sender.toString(),
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 11.5),
-                                ),
-                              ),
-                              Text(
-                                formatAppDate(c['created_at'] as String?,
-                                    withTime: true),
-                                style: TextStyle(
-                                    fontSize: 10, color: cs.onSurfaceVariant),
-                              ),
-                              if (isEditable) ...[
-                                const SizedBox(width: 4),
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(12),
-                                  onTap: () => setState(() => _replyingTo = c),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4),
-                                    child: Icon(Icons.reply_rounded,
-                                        size: 16, color: cs.primary),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          if (rText.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: cs.surface.withAlpha(170),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border(
-                                  right:
-                                      BorderSide(color: cs.primary, width: 3),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (rAuthor.isNotEmpty)
-                                    Text(
-                                      rAuthor,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.bold,
-                                        color: cs.primary,
-                                      ),
-                                    ),
-                                  Text(
-                                    rText,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: cs.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 4),
-                          _buildClickableText(c['content'] as String),
-                        ],
-                      ),
-                    );
-                  }),
 
                 // ۷. سابقه تغییرات (فقط برای مدیران کل)
                 if (isSuperAdmin) ...[
