@@ -318,7 +318,8 @@ jobs:
           EOF
           sed -i 's/<title>[^<]*<\/title>/<title>H.A. Tasks<\/title>/' web/index.html
           flutter pub get
-          flutter build web --release --base-href "/${{ github.event.repository.name }}/"
+          sed -i 's/<html/<html dir="rtl" lang="fa"/' web/index.html
+          flutter build web --release --no-web-resources-cdn --base-href "/${{ github.event.repository.name }}/"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
