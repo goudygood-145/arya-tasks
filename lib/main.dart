@@ -10,6 +10,17 @@ import 'settings_and_tools.dart';
 import 'task_detail.dart';
 import 'updater_stub.dart' if (dart.library.io) 'updater_android.dart';
 import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
+import 'web_utils_stub.dart' if (dart.library.js_interop) 'web_utils_web.dart';
+
+class _ListDragData {
+  final JsonRow list;
+  const _ListDragData(this.list);
+}
+
+class _TaskDragData {
+  final JsonRow task;
+  const _TaskDragData(this.task);
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,6 +28,7 @@ Future<void> main() async {
     await BrowserContextMenu.disableContextMenu();
   }
   await appSettings.load();
+  syncWebDocumentDirection(appSettings.isRtl, appSettings.lang);
   await Supabase.initialize(
     url: supabaseUrl,
     anonKey: supabaseAnonKey,
@@ -32,6 +44,7 @@ class AryaTasksApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: appSettings,
       builder: (context, _) {
+        syncWebDocumentDirection(appSettings.isRtl, appSettings.lang);
         return MaterialApp(
           title: 'H.A. Tasks',
           debugShowCheckedModeBanner: false,
@@ -242,7 +255,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       textDirection: TextDirection.ltr,
                       onSubmitted: (_) => _saveNewPassword(),
                       decoration: InputDecoration(
-                        labelText: tr('تکرار رمز عبور جدید', 'Confirm New Password'),
+                        labelText:
+                            tr('تکرار رمز عبور جدید', 'Confirm New Password'),
                         prefixIcon: const Icon(Icons.lock_outline),
                         border: const OutlineInputBorder(),
                       ),
@@ -455,7 +469,8 @@ class _AuthScreenState extends State<AuthScreen> {
           await showDialog(
             context: context,
             builder: (ctx) => AlertDialog(
-              title: Text(tr('تأیید ایمیل الزامی است', 'Email Confirmation Required')),
+              title: Text(
+                  tr('تأیید ایمیل الزامی است', 'Email Confirmation Required')),
               content: Text(
                 tr(
                   'لینک تأیید به ایمیل «$email» ارسال شد. لطفاً صندوق ورودی (یا پوشه Spam) ایمیل خود را باز کرده و روی لینک تأیید کلیک کنید، سپس وارد شوید.',
@@ -535,8 +550,10 @@ class _AuthScreenState extends State<AuthScreen> {
                           controller: usernameCtrl,
                           textDirection: TextDirection.ltr,
                           decoration: InputDecoration(
-                            labelText: tr('آی‌دی یکتا (مثلاً ali_rezaei)', 'Unique ID'),
-                            prefixIcon: const Icon(Icons.alternate_email_rounded),
+                            labelText:
+                                tr('آی‌دی یکتا (مثلاً ali_rezaei)', 'Unique ID'),
+                            prefixIcon:
+                                const Icon(Icons.alternate_email_rounded),
                             helperText: tr(
                               'حروف انگلیسی، عدد و _ (غیرتکراری برای منشن کردن)',
                               'Letters, numbers & _ only (unique)',
@@ -606,7 +623,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                 )
                               : Text(isLogin
                                   ? tr('ورود', 'Sign In')
-                                  : tr('ثبت‌نام و ارسال ایمیل تأیید', 'Sign Up')),
+                                  : tr('ثبت‌نام و ورود', 'Sign Up')),
                         ),
                       ),
                       if (isLogin) ...[
@@ -614,7 +631,8 @@ class _AuthScreenState extends State<AuthScreen> {
                         TextButton(
                           onPressed: _forgotPasswordDialog,
                           child: Text(
-                            tr('رمز عبور را فراموش کرده‌اید؟', 'Forgot password?'),
+                            tr('رمز عبور را فراموش کرده‌اید؟',
+                                'Forgot password?'),
                           ),
                         ),
                       ],
@@ -623,8 +641,10 @@ class _AuthScreenState extends State<AuthScreen> {
                         onPressed: () => setState(() => isLogin = !isLogin),
                         child: Text(
                           isLogin
-                              ? tr('حساب ندارید؟ ثبت‌نام کنید', 'No account? Sign up')
-                              : tr('حساب دارید؟ وارد شوید', 'Have an account? Sign in'),
+                              ? tr('حساب ندارید؟ ثبت‌نام کنید',
+                                  'No account? Sign up')
+                              : tr('حساب دارید؟ وارد شوید',
+                                  'Have an account? Sign in'),
                         ),
                       ),
                     ],
@@ -648,11 +668,19 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<JsonRow> lists = [];
-  List<JsonRow> _allTasks = [];
-  List<JsonRow> _allSubtasks = [];
+  // فقط کارها و زیروظایفِ نمای فعال در حافظه (برای سرعت فوق‌العاده بالا)
+  List<JsonRow> _currentTasks = [];
+  List<JsonRow> _currentSubtasks = [];
   Map<String, JsonRow> profilesMap = {};
   Map<String, String> myListRoles = {};
   List<JsonRow> currentListMembers = [];
+
+  // شمارنده دقیق از سمت سرور (بدون خطا و بدون دانلود کل دیتابیس)
+  Map<String, int> _listOpenCounts = {};
+  int _countAllOpen = 0;
+  int _countStarred = 0;
+  int _countToday = 0;
+  int _countAssigned = 0;
 
   String? selectedListId;
   String? quickAddTargetListId;
@@ -663,16 +691,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool showSearch = false;
   String get sortBy => appSettings.sortBy;
 
-  // انتخاب چندتایی کارها
+  // انتخاب چندتایی کارها (پشتیبانی از Ctrl و Shift)
   bool selectionMode = false;
   final Set<String> selectedTaskIds = {};
-  List<String> _manualOrderIds = [];
+  int? _lastTaskSelectIdx;
 
-  // انتخاب چندتایی لیست‌ها
+  // انتخاب چندتایی لیست‌ها (پشتیبانی از Ctrl و Shift)
   bool listSelectionMode = false;
   final Set<String> selectedListIds = {};
+  int? _lastListSelectIdx;
 
   bool loadingLists = true;
+  bool loadingTasks = false;
   bool _restoredLastList = false;
   bool showCompletedTasks = false;
   int totalStorageUsedBytes = 0;
@@ -680,8 +710,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final quickAddCtrl = TextEditingController();
   final searchCtrl = TextEditingController();
   StreamSubscription? _sessionSub;
+  StreamSubscription<List<JsonRow>>? _notifWatchSub;
   RealtimeChannel? _realtimeChannel;
   late final Stream<List<JsonRow>> _notificationsStream;
+  final Set<String> _seenNotifIds = {};
+  bool _initialNotifsCaptured = false;
+  OverlayEntry? _topNotifOverlay;
 
   String get currentUserId => supabase.auth.currentUser!.id;
   String get currentUserEmail => supabase.auth.currentUser?.email ?? '';
@@ -709,6 +743,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  List<JsonRow> _dedupeById(List<JsonRow> rows) {
+    final seen = <String>{};
+    final out = <JsonRow>[];
+    for (final r in rows) {
+      final id = r['id']?.toString();
+      if (id != null && seen.add(id)) out.add(r);
+    }
+    return out;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -716,14 +760,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _notificationsStream = supabase
         .from('notifications')
         .stream(primaryKey: ['id'])
-        .eq('user_id', currentUserId);
+        .eq('user_id', currentUserId)
+        .asBroadcastStream();
+
+    _notifWatchSub = _notificationsStream.listen((rows) {
+      if (!_initialNotifsCaptured) {
+        _initialNotifsCaptured = true;
+        for (final r in rows) {
+          final id = r['id']?.toString();
+          if (id != null) _seenNotifIds.add(id);
+        }
+        return;
+      }
+      for (final r in rows) {
+        final id = r['id']?.toString();
+        if (id != null && _seenNotifIds.add(id) && r['is_read'] != true) {
+          _onIncomingNotification(r);
+        }
+      }
+    });
+
     appSettings.addListener(_onSettingsChanged);
     _setupRealtimeSync();
-    _loadManualOrder();
     _initSessionWatch();
     _loadInitialData();
     _refreshStorage();
     _checkAndroidPermissions();
+    if (kIsWeb) {
+      requestWebNotificationPermission();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       checkForAndroidUpdate(context);
       initAndroidPushNotifications(
@@ -737,8 +802,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     });
   }
-
-  OverlayEntry? _topNotifOverlay;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -755,6 +818,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     appSettings.removeListener(_onSettingsChanged);
     _sessionSub?.cancel();
+    _notifWatchSub?.cancel();
     if (_realtimeChannel != null) {
       supabase.removeChannel(_realtimeChannel!);
     }
@@ -766,15 +830,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _navigateToNotificationTarget(String? lid, String? tid) async {
     await _loadInitialData(silent: true);
     if (!mounted) return;
-    final allTags = _allTasks
-        .where((t) => t['deleted_at'] == null)
-        .expand((t) => List<String>.from((t['tags'] as List?) ?? []))
-        .toSet()
-        .toList();
     if (lid != null && lists.any((l) => l['id'] == lid)) {
       _selectList(lid);
     }
     if (tid != null) {
+      final allTags = _currentTasks
+          .expand((t) => List<String>.from((t['tags'] as List?) ?? []))
+          .toSet()
+          .toList();
       _openTaskById(tid, allTags);
     }
   }
@@ -916,6 +979,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _onIncomingNotification(JsonRow notif) async {
     if (notif['user_id'] != currentUserId) return;
+    final id = notif['id']?.toString();
+    if (id != null) _seenNotifIds.add(id);
+
     if (appSettings.soundEnabled) {
       try {
         await playTickSound();
@@ -930,6 +996,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final body = (notif['body'] ?? '').toString();
     final isAppUpdate =
         title.contains('نسخه جدید') || title.contains('بروزرسانی نسخه وب');
+
+    if (kIsWeb) {
+      showWebBrowserNotification(title, body);
+    }
 
     if (isAppUpdate) {
       if (notif['id'] != null) {
@@ -946,7 +1016,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    await _loadInitialData(silent: true);
+    unawaited(_refreshCounts());
+    unawaited(_loadTasksForCurrentView(silent: true));
     if (!mounted) return;
 
     _showTopNotificationBanner(
@@ -957,6 +1028,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       taskId: notif['task_id'] as String?,
     );
   }
+
   void _setupRealtimeSync() {
     _realtimeChannel = supabase.channel('ha_tasks_live_sync')
       ..onPostgresChanges(
@@ -965,7 +1037,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         table: 'notifications',
         callback: (payload) {
           final rec = JsonRow.from(payload.newRecord);
-          _onIncomingNotification(rec);
+          final id = rec['id']?.toString();
+          if (id != null && !_seenNotifIds.contains(id)) {
+            _onIncomingNotification(rec);
+          }
         },
       )
       ..onPostgresChanges(
@@ -974,22 +1049,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         table: 'tasks',
         callback: (payload) {
           if (!mounted) return;
+          unawaited(_refreshCounts());
           setState(() {
             if (payload.eventType == PostgresChangeEvent.insert) {
               final rec = JsonRow.from(payload.newRecord);
-              _allTasks.removeWhere((t) => t['id'] == rec['id']);
-              _allTasks.insert(0, rec);
+              if (rec['deleted_at'] == null &&
+                  (selectedListId == null ||
+                      rec['list_id'] == selectedListId)) {
+                _currentTasks.removeWhere((t) => t['id'] == rec['id']);
+                _currentTasks.insert(0, rec);
+              }
             } else if (payload.eventType == PostgresChangeEvent.update) {
               final rec = JsonRow.from(payload.newRecord);
-              final idx = _allTasks.indexWhere((t) => t['id'] == rec['id']);
-              if (idx != -1) {
-                _allTasks[idx] = rec;
+              if (rec['deleted_at'] != null ||
+                  (selectedListId != null &&
+                      rec['list_id'] != selectedListId)) {
+                _currentTasks.removeWhere((t) => t['id'] == rec['id']);
               } else {
-                _allTasks.insert(0, rec);
+                final idx =
+                    _currentTasks.indexWhere((t) => t['id'] == rec['id']);
+                if (idx != -1) {
+                  _currentTasks[idx] = rec;
+                } else if (selectedListId == null ||
+                    rec['list_id'] == selectedListId) {
+                  _currentTasks.insert(0, rec);
+                }
               }
             } else if (payload.eventType == PostgresChangeEvent.delete) {
               final id = payload.oldRecord['id'];
-              if (id != null) _allTasks.removeWhere((t) => t['id'] == id);
+              if (id != null) _currentTasks.removeWhere((t) => t['id'] == id);
             }
           });
         },
@@ -1000,22 +1088,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         table: 'subtasks',
         callback: (payload) {
           if (!mounted) return;
+          final currentIds =
+              _currentTasks.map((t) => t['id'] as String).toSet();
           setState(() {
             if (payload.eventType == PostgresChangeEvent.insert) {
               final rec = JsonRow.from(payload.newRecord);
-              _allSubtasks.removeWhere((s) => s['id'] == rec['id']);
-              _allSubtasks.add(rec);
+              if (currentIds.contains(rec['task_id'])) {
+                _currentSubtasks.removeWhere((s) => s['id'] == rec['id']);
+                _currentSubtasks.add(rec);
+              }
             } else if (payload.eventType == PostgresChangeEvent.update) {
               final rec = JsonRow.from(payload.newRecord);
-              final idx = _allSubtasks.indexWhere((s) => s['id'] == rec['id']);
-              if (idx != -1) {
-                _allSubtasks[idx] = rec;
-              } else {
-                _allSubtasks.add(rec);
+              if (currentIds.contains(rec['task_id'])) {
+                final idx =
+                    _currentSubtasks.indexWhere((s) => s['id'] == rec['id']);
+                if (idx != -1) {
+                  _currentSubtasks[idx] = rec;
+                } else {
+                  _currentSubtasks.add(rec);
+                }
               }
             } else if (payload.eventType == PostgresChangeEvent.delete) {
               final id = payload.oldRecord['id'];
-              if (id != null) _allSubtasks.removeWhere((s) => s['id'] == id);
+              if (id != null) {
+                _currentSubtasks.removeWhere((s) => s['id'] == id);
+              }
             }
           });
         },
@@ -1035,70 +1132,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ..subscribe();
   }
 
-Future<List<JsonRow>> _fetchAllRows(
-    String table, {
-    String? orderBy,
-    bool ascending = false,
-    bool excludeDeleted = false,
-  }) async {
-    final all = <JsonRow>[];
-    const pageSize = 1000;
-    int from = 0;
-    while (true) {
-      final List data = excludeDeleted
-          ? (orderBy != null
-              ? await supabase
-                  .from(table)
-                  .select()
-                  .isFilter('deleted_at', null)
-                  .order(orderBy, ascending: ascending)
-                  .range(from, from + pageSize - 1)
-              : await supabase
-                  .from(table)
-                  .select()
-                  .isFilter('deleted_at', null)
-                  .range(from, from + pageSize - 1))
-          : (orderBy != null
-              ? await supabase
-                  .from(table)
-                  .select()
-                  .order(orderBy, ascending: ascending)
-                  .range(from, from + pageSize - 1)
-              : await supabase
-                  .from(table)
-                  .select()
-                  .range(from, from + pageSize - 1));
-      if (data.isEmpty) break;
-      all.addAll(data.map((e) => JsonRow.from(e)));
-      if (data.length < pageSize) break;
-      from += pageSize;
-    }
-    return all;
-  }
-
   Future<void> _checkAndroidPermissions() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       final status = await Permission.notification.status;
       if (status.isDenied || status.isPermanentlyDenied) {
         await Permission.notification.request();
-        final batStatus = await Permission.ignoreBatteryOptimizations.status;
-        if (!batStatus.isGranted) {
-         await Permission.ignoreBatteryOptimizations.request();
-        }
+      }
+      final batStatus = await Permission.ignoreBatteryOptimizations.status;
+      if (!batStatus.isGranted) {
+        await Permission.ignoreBatteryOptimizations.request();
       }
     } catch (_) {}
-  }
-
-  Future<void> _loadManualOrder() async {
-    final p = await SharedPreferences.getInstance();
-    final saved = p.getStringList('manual_task_order_ids') ?? [];
-    if (mounted) setState(() => _manualOrderIds = saved);
-  }
-
-  Future<void> _saveManualOrder() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setStringList('manual_task_order_ids', _manualOrderIds);
   }
 
   Future<void> _initSessionWatch() async {
@@ -1122,50 +1167,154 @@ Future<List<JsonRow>> _fetchAllRows(
     if (mounted) setState(() => totalStorageUsedBytes = used);
   }
 
-  Future<void> _refreshTasks() async {
+  Future<void> _refreshCounts() async {
     try {
-      if (selectedListId != null) {
-        final listTasks = await supabase
-            .from('tasks')
-            .select()
-            .eq('list_id', selectedListId!)
-            .isFilter('deleted_at', null)
-            .order('created_at', ascending: false);
-        final taskRows = List<JsonRow>.from(listTasks);
-        final taskIds = taskRows.map((t) => t['id'] as String).toList();
-        final listSubs = taskIds.isEmpty
-            ? <JsonRow>[]
-            : List<JsonRow>.from(await supabase
-                .from('subtasks')
-                .select()
-                .inFilter('task_id', taskIds));
-        if (mounted) {
-          setState(() {
-            final otherTasks = _allTasks
-                .where((t) => t['list_id'] != selectedListId)
-                .toList();
-            _allTasks = [...taskRows, ...otherTasks];
-            final taskIdSet = taskIds.toSet();
-            final otherSubs = _allSubtasks
-                .where((s) => !taskIdSet.contains(s['task_id']))
-                .toList();
-            _allSubtasks = [...listSubs, ...otherSubs];
-          });
-        }
-        return;
-      }
-      final results = await Future.wait([
-        _fetchAllRows('tasks',
-            orderBy: 'created_at', ascending: false, excludeDeleted: true),
-        _fetchAllRows('subtasks'),
-      ]);
-      if (mounted) {
+      final res = await supabase.rpc('get_task_counts');
+      if (res is Map && mounted) {
+        final byListRaw =
+            (res['by_list'] is Map) ? Map<String, dynamic>.from(res['by_list']) : {};
+        final parsedByList = <String, int>{};
+        byListRaw.forEach((k, v) {
+          parsedByList[k] = (v as num?)?.toInt() ?? 0;
+        });
         setState(() {
-          _allTasks = results[0];
-          _allSubtasks = results[1];
+          _listOpenCounts = parsedByList;
+          _countAllOpen = (res['all'] as num?)?.toInt() ?? 0;
+          _countStarred = (res['starred'] as num?)?.toInt() ?? 0;
+          _countToday = (res['today'] as num?)?.toInt() ?? 0;
+          _countAssigned = (res['assigned'] as num?)?.toInt() ?? 0;
         });
       }
     } catch (_) {}
+  }
+
+  // بارگذاری فوق‌سریع فقط کارهای نمای فعلی (بدون دانلود کل دیتابیس)
+  Future<void> _loadTasksForCurrentView({bool silent = false}) async {
+    final targetListId = selectedListId;
+    final targetFilter = smartFilter;
+    if (!silent && mounted) setState(() => loadingTasks = true);
+
+    try {
+      List<dynamic> rawTasks = [];
+      final now = DateTime.now();
+      final todayStartIso =
+          DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+      final tomorrowStartIso = DateTime(now.year, now.month, now.day + 1)
+          .toUtc()
+          .toIso8601String();
+
+      if (targetListId != null) {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('list_id', targetListId)
+            .isFilter('deleted_at', null)
+            .order('sort_order', ascending: true)
+            .order('created_at', ascending: false);
+      } else if (targetFilter == 'starred') {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('is_starred', true)
+            .isFilter('deleted_at', null)
+            .order('created_at', ascending: false);
+      } else if (targetFilter == 'today') {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .gte('due_date', todayStartIso)
+            .lt('due_date', tomorrowStartIso)
+            .isFilter('deleted_at', null)
+            .order('created_at', ascending: false);
+      } else if (targetFilter == 'overdue') {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('is_completed', false)
+            .lt('due_date', todayStartIso)
+            .isFilter('deleted_at', null)
+            .order('due_date', ascending: true);
+      } else if (targetFilter == 'planned') {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .not('due_date', 'is', null)
+            .isFilter('deleted_at', null)
+            .order('due_date', ascending: true);
+      } else if (targetFilter == 'assigned') {
+        final directTasks = await supabase
+            .from('tasks')
+            .select()
+            .eq('assigned_to', currentUserId)
+            .isFilter('deleted_at', null)
+            .order('created_at', ascending: false);
+        final subRows = await supabase
+            .from('subtasks')
+            .select('task_id')
+            .eq('assigned_to', currentUserId);
+        final subTaskIds = (subRows as List)
+            .map((e) => e['task_id']?.toString())
+            .whereType<String>()
+            .toSet()
+            .toList();
+        List<dynamic> extraTasks = [];
+        if (subTaskIds.isNotEmpty) {
+          extraTasks = await supabase
+              .from('tasks')
+              .select()
+              .inFilter('id', subTaskIds)
+              .isFilter('deleted_at', null);
+        }
+        rawTasks = [...directTasks, ...extraTasks];
+      } else {
+        rawTasks = await supabase
+            .from('tasks')
+            .select()
+            .isFilter('deleted_at', null)
+            .order('is_completed', ascending: true)
+            .order('created_at', ascending: false)
+            .limit(400);
+      }
+
+      final taskRows = _dedupeById(
+          rawTasks.map((e) => JsonRow.from(e as Map)).toList());
+      final taskIds = taskRows.map((t) => t['id'] as String).toList();
+
+      List<JsonRow> subRows = [];
+      if (taskIds.isNotEmpty) {
+        const chunk = 150;
+        for (int i = 0; i < taskIds.length; i += chunk) {
+          final end = (i + chunk > taskIds.length) ? taskIds.length : i + chunk;
+          final part = await supabase
+              .from('subtasks')
+              .select()
+              .inFilter('task_id', taskIds.sublist(i, end));
+          subRows.addAll((part as List).map((e) => JsonRow.from(e as Map)));
+        }
+      }
+
+      if (!mounted) return;
+      if (selectedListId != targetListId || smartFilter != targetFilter) return;
+
+      setState(() {
+        _currentTasks = taskRows;
+        _currentSubtasks = _dedupeById(subRows);
+        loadingTasks = false;
+        if (targetListId != null) {
+          _listOpenCounts[targetListId] =
+              taskRows.where((t) => t['is_completed'] != true).length;
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => loadingTasks = false);
+    }
+  }
+
+  Future<void> _refreshTasks() async {
+    await Future.wait([
+      _loadTasksForCurrentView(silent: true),
+      _refreshCounts(),
+    ]);
   }
 
   Future<void> _loadInitialData({bool silent = false}) async {
@@ -1173,7 +1322,6 @@ Future<List<JsonRow>> _fetchAllRows(
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // دریافت هم‌زمان پروفایل‌ها، نقش‌ها و لیست‌ها برای کاهش زمان انتظار
       final results = await Future.wait<dynamic>([
         supabase.from('profiles').select(),
         supabase
@@ -1202,9 +1350,9 @@ Future<List<JsonRow>> _fetchAllRows(
         roleMap[m['list_id'] as String] = m['role'] as String;
       }
 
-      final loadedLists = List<JsonRow>.from(listData);
+      final loadedLists = _dedupeById(
+          listData.map((e) => JsonRow.from(e as Map)).toList());
 
-      // در اولین ورود، آخرین لیست بازدیدشده (یا اولین لیست) را باز کن
       if (!silent && !_restoredLastList) {
         _restoredLastList = true;
         final savedListId = prefs.getString('last_selected_list_id');
@@ -1236,26 +1384,11 @@ Future<List<JsonRow>> _fetchAllRows(
         loadingLists = false;
       });
 
-      // بارگذاری سریع فقط کارهای همین لیستِ بازشده تا صفحه بلافاصله نمایش داده شود
-      if (!silent && selectedListId != null) {
-        final fastTasks = await supabase
-            .from('tasks')
-            .select()
-            .eq('list_id', selectedListId!)
-            .isFilter('deleted_at', null)
-            .order('created_at', ascending: false);
-        if (mounted && _allTasks.isEmpty) {
-          setState(() {
-            _allTasks = List<JsonRow>.from(fastTasks);
-          });
-        }
-        unawaited(_loadMembers(selectedListId!));
-      } else if (selectedListId != null) {
+      if (selectedListId != null) {
         unawaited(_loadMembers(selectedListId!));
       }
-
-      // دریافت بقیه کارها و زیروظایف در پس‌زمینه بدون معطل کردن کاربر
-      unawaited(_refreshTasks());
+      unawaited(_refreshCounts());
+      await _loadTasksForCurrentView(silent: silent);
     } catch (e) {
       if (mounted) {
         setState(() => loadingLists = false);
@@ -1270,7 +1403,7 @@ Future<List<JsonRow>> _fetchAllRows(
           .from('list_members')
           .select('id, role, user_id, profiles(id, email, full_name, username)')
           .eq('list_id', listId);
-      if (mounted) {
+      if (mounted && selectedListId == listId) {
         setState(() => currentListMembers = List<JsonRow>.from(data));
       }
     } catch (_) {}
@@ -1285,8 +1418,12 @@ Future<List<JsonRow>> _fetchAllRows(
       currentListMembers = [];
       selectionMode = false;
       selectedTaskIds.clear();
+      _lastTaskSelectIdx = null;
+      _currentTasks = [];
+      _currentSubtasks = [];
     });
     if (listId != null) _loadMembers(listId);
+    _loadTasksForCurrentView();
     SharedPreferences.getInstance().then((p) {
       if (listId != null) {
         p.setString('last_selected_list_id', listId);
@@ -1297,14 +1434,30 @@ Future<List<JsonRow>> _fetchAllRows(
       }
     });
   }
-  void _toggleListSelection(String listId) {
+
+  void _toggleListSelection(String listId, {int? index, List<JsonRow>? ordered}) {
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
     setState(() {
-      if (selectedListIds.contains(listId)) {
-        selectedListIds.remove(listId);
-        if (selectedListIds.isEmpty) listSelectionMode = false;
-      } else {
+      if (isShift &&
+          index != null &&
+          _lastListSelectIdx != null &&
+          ordered != null) {
         listSelectionMode = true;
-        selectedListIds.add(listId);
+        final start =
+            _lastListSelectIdx! < index ? _lastListSelectIdx! : index;
+        final end = _lastListSelectIdx! > index ? _lastListSelectIdx! : index;
+        for (int i = start; i <= end; i++) {
+          selectedListIds.add(ordered[i]['id'] as String);
+        }
+      } else {
+        if (selectedListIds.contains(listId)) {
+          selectedListIds.remove(listId);
+          if (selectedListIds.isEmpty) listSelectionMode = false;
+        } else {
+          listSelectionMode = true;
+          selectedListIds.add(listId);
+        }
+        _lastListSelectIdx = index;
       }
     });
   }
@@ -1313,12 +1466,13 @@ Future<List<JsonRow>> _fetchAllRows(
     setState(() {
       listSelectionMode = false;
       selectedListIds.clear();
+      _lastListSelectIdx = null;
     });
   }
 
   void _openTaskById(String taskId, List<String> allTags) {
     final isDesktop = MediaQuery.of(context).size.width >= 920;
-    final task = _allTasks.where((t) => t['id'] == taskId).firstOrNull;
+    final task = _currentTasks.where((t) => t['id'] == taskId).firstOrNull;
     final canEdit = _canEditList(task?['list_id'] as String?);
     if (isDesktop) {
       setState(() => selectedTaskId = taskId);
@@ -1346,14 +1500,33 @@ Future<List<JsonRow>> _fetchAllRows(
     }
   }
 
-  void _toggleTaskSelection(String taskId) {
+  void _toggleTaskSelection(
+    String taskId, {
+    int? index,
+    List<JsonRow>? ordered,
+  }) {
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
     setState(() {
-      if (selectedTaskIds.contains(taskId)) {
-        selectedTaskIds.remove(taskId);
-        if (selectedTaskIds.isEmpty) selectionMode = false;
-      } else {
+      if (isShift &&
+          index != null &&
+          _lastTaskSelectIdx != null &&
+          ordered != null) {
         selectionMode = true;
-        selectedTaskIds.add(taskId);
+        final start =
+            _lastTaskSelectIdx! < index ? _lastTaskSelectIdx! : index;
+        final end = _lastTaskSelectIdx! > index ? _lastTaskSelectIdx! : index;
+        for (int i = start; i <= end; i++) {
+          selectedTaskIds.add(ordered[i]['id'] as String);
+        }
+      } else {
+        if (selectedTaskIds.contains(taskId)) {
+          selectedTaskIds.remove(taskId);
+          if (selectedTaskIds.isEmpty) selectionMode = false;
+        } else {
+          selectionMode = true;
+          selectedTaskIds.add(taskId);
+        }
+        _lastTaskSelectIdx = index;
       }
     });
   }
@@ -1362,11 +1535,12 @@ Future<List<JsonRow>> _fetchAllRows(
     setState(() {
       selectionMode = false;
       selectedTaskIds.clear();
+      _lastTaskSelectIdx = null;
     });
   }
 
   List<String> _getEditableSelectedTaskIds() {
-    final taskMap = {for (final t in _allTasks) t['id'] as String: t};
+    final taskMap = {for (final t in _currentTasks) t['id'] as String: t};
     return selectedTaskIds.where((id) {
       final t = taskMap[id];
       if (t == null) return false;
@@ -1400,7 +1574,8 @@ Future<List<JsonRow>> _fetchAllRows(
             items: [
               DropdownMenuItem<String?>(
                 value: null,
-                child: Text(tr('بدون لیست (فقط همه کارها)', 'No List (All Tasks)')),
+                child:
+                    Text(tr('بدون لیست (فقط همه کارها)', 'No List (All Tasks)')),
               ),
               ...editableLists.map((l) => DropdownMenuItem<String?>(
                     value: l['id'] as String,
@@ -1422,25 +1597,16 @@ Future<List<JsonRow>> _fetchAllRows(
     );
     if (ok != true) return;
 
-    int moved = 0;
-    for (final id in editableIds) {
-      try {
-        await supabase.from('tasks').update({'list_id': targetId}).eq('id', id);
-        moved++;
-      } catch (_) {}
-    }
+    await supabase
+        .from('tasks')
+        .update({'list_id': targetId}).inFilter('id', editableIds);
 
     _exitSelectionMode();
     await _refreshTasks();
-    if (moved > 0) {
-      _showMsg(tr(
-        '${toPersianDigits(moved.toString())} کار با موفقیت منتقل شد.',
-        'Moved $moved tasks.',
-      ));
-    } else {
-      _showMsg(tr('انتقال انجام نشد. دسترسی لیست مقصد را بررسی کنید.',
-          'Move failed.'));
-    }
+    _showMsg(tr(
+      '${toPersianDigits(editableIds.length.toString())} کار با موفقیت منتقل شد.',
+      'Moved ${editableIds.length} tasks.',
+    ));
   }
 
   Future<void> _bulkDeleteTasks() async {
@@ -1476,29 +1642,69 @@ Future<List<JsonRow>> _fetchAllRows(
     if (confirm != true) return;
 
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    int deleted = 0;
-    for (final id in editableIds) {
-      try {
-        await supabase.from('tasks').update({
-          'deleted_at': nowIso,
-          'deleted_by': currentUserId,
-        }).eq('id', id);
-        deleted++;
-      } catch (_) {}
-    }
+    await supabase.from('tasks').update({
+      'deleted_at': nowIso,
+      'deleted_by': currentUserId,
+    }).inFilter('id', editableIds);
 
     if (selectedTaskId != null && editableIds.contains(selectedTaskId)) {
       selectedTaskId = null;
     }
     _exitSelectionMode();
     await _refreshTasks();
-    if (deleted > 0) {
-      _showMsg(tr(
-        '${toPersianDigits(deleted.toString())} کار به سطل زباله منتقل شد.',
-        'Moved $deleted tasks to Trash.',
-      ));
-    } else {
-      _showMsg(tr('حذف انجام نشد.', 'Delete failed.'));
+    _showMsg(tr(
+      '${toPersianDigits(count.toString())} کار به سطل زباله منتقل شد.',
+      'Moved $count tasks to Trash.',
+    ));
+  }
+
+  Future<void> _renameListDialog(JsonRow list) async {
+    final lid = list['id'] as String;
+    if (!_isOwnerOfList(lid)) {
+      _showMsg(tr('فقط مدیر اصلی لیست می‌تواند نام لیست را تغییر دهد.',
+          'Only list owner can rename this list.'));
+      return;
+    }
+    final ctrl = TextEditingController(text: (list['title'] ?? '').toString());
+    final newTitle = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('تغییر نام لیست', 'Rename List')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          decoration: InputDecoration(
+            labelText: tr('نام جدید لیست', 'New list name'),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('انصراف', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(tr('ذخیره', 'Save')),
+          ),
+        ],
+      ),
+    );
+    if (newTitle == null || newTitle.isEmpty || newTitle == list['title']) {
+      return;
+    }
+    try {
+      await supabase.from('lists').update({'title': newTitle}).eq('id', lid);
+      if (mounted) {
+        setState(() {
+          final idx = lists.indexWhere((l) => l['id'] == lid);
+          if (idx != -1) lists[idx]['title'] = newTitle;
+        });
+      }
+      _showMsg(tr('نام لیست تغییر کرد.', 'List renamed.'));
+    } catch (e) {
+      _showMsg('$e');
     }
   }
 
@@ -1545,7 +1751,8 @@ Future<List<JsonRow>> _fetchAllRows(
                 items: [
                   DropdownMenuItem<String?>(
                     value: null,
-                    child: Text(tr('بدون لیست (فقط همه کارها)', 'No list (All Tasks)')),
+                    child: Text(
+                        tr('بدون لیست (فقط همه کارها)', 'No list (All Tasks)')),
                   ),
                   ...editableLists.map((l) => DropdownMenuItem<String?>(
                         value: l['id'] as String,
@@ -1590,7 +1797,8 @@ Future<List<JsonRow>> _fetchAllRows(
           autofocus: true,
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
           decoration: InputDecoration(
-            hintText: tr('نام لیست را بنویسید و Enter بزنید...', 'List title + Enter...'),
+            hintText: tr(
+                'نام لیست را بنویسید و Enter بزنید...', 'List title + Enter...'),
             border: const OutlineInputBorder(),
           ),
         ),
@@ -1618,7 +1826,7 @@ Future<List<JsonRow>> _fetchAllRows(
             })
             .select()
             .single();
-        await _loadInitialData();
+        await _loadInitialData(silent: true);
         _selectList(inserted['id'] as String);
       } catch (e) {
         _showMsg('${tr('خطا در ساخت لیست:', 'Error:')} $e');
@@ -1658,7 +1866,8 @@ Future<List<JsonRow>> _fetchAllRows(
               RadioListTile<bool>(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: Text(tr('فقط خود لیست (بدون تسک‌ها)', 'Empty list (no tasks)')),
+                title: Text(
+                    tr('فقط خود لیست (بدون تسک‌ها)', 'Empty list (no tasks)')),
                 value: false,
                 groupValue: includeTasks,
                 onChanged: (v) => setD(() => includeTasks = v!),
@@ -1726,7 +1935,7 @@ Future<List<JsonRow>> _fetchAllRows(
           }
         }
       }
-      await _loadInitialData();
+      await _loadInitialData(silent: true);
       _selectList(newListId);
       _showMsg(tr('لیست با موفقیت کپی شد.', 'List copied.'));
     } catch (e) {
@@ -1734,7 +1943,6 @@ Future<List<JsonRow>> _fetchAllRows(
     }
   }
 
-  // حذف هوشمند یک یا چند لیست (با سوال برای وضعیت تسک‌های داخل لیست و حذف فوری بدون رفرش)
   Future<void> _deleteListsFlow(List<JsonRow> targetLists) async {
     final deletable =
         targetLists.where((l) => _isOwnerOfList(l['id'] as String)).toList();
@@ -1745,10 +1953,8 @@ Future<List<JsonRow>> _fetchAllRows(
     }
 
     final targetIds = deletable.map((l) => l['id'] as String).toList();
-    final activeTasksCount = _allTasks
-        .where((t) =>
-            t['deleted_at'] == null && targetIds.contains(t['list_id']))
-        .length;
+    final activeTasksCount = targetIds.fold<int>(
+        0, (sum, id) => sum + (_listOpenCounts[id] ?? 0));
 
     bool deleteTasks = false;
     final isSingle = deletable.length == 1;
@@ -1765,50 +1971,50 @@ Future<List<JsonRow>> _fetchAllRows(
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
           title: Text(headerTitle),
-          content: activeTasksCount == 0
-              ? Text(tr(
-                  'آیا از حذف این مورد مطمئن هستید؟',
-                  'Are you sure you want to delete?',
-                ))
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      tr(
-                        '${toPersianDigits(activeTasksCount.toString())} کار داخل این لیست${isSingle ? '' : '‌ها'} وجود دارد. با کارهای داخل آن چه کار کنیم؟',
-                        'There are $activeTasksCount tasks inside. What should happen to them?',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                activeTasksCount > 0
+                    ? tr(
+                        '${toPersianDigits(activeTasksCount.toString())} کار باز داخل این لیست${isSingle ? '' : '‌ها'} وجود دارد. با کارهای داخل آن چه کار کنیم؟',
+                        'There are $activeTasksCount open tasks inside. What should happen to them?',
+                      )
+                    : tr(
+                        'آیا از حذف این لیست${isSingle ? '' : '‌ها'} مطمئن هستید؟',
+                        'Are you sure you want to delete?',
                       ),
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    const SizedBox(height: 12),
-                    RadioListTile<bool>(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(tr(
-                        'فقط لیست پاک شود و کارها به «همه کارها» (بدون لیست) منتقل شوند',
-                        'Delete list only; keep tasks in All Tasks (no list)',
-                      )),
-                      value: false,
-                      groupValue: deleteTasks,
-                      onChanged: (v) => setD(() => deleteTasks = v!),
-                    ),
-                    RadioListTile<bool>(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        tr(
-                          'لیست همراه با تمام کارهای داخل آن حذف شود (انتقال به سطل زباله)',
-                          'Delete list AND move all its tasks to Trash',
-                        ),
-                        style: const TextStyle(color: Colors.red),
-                      ),
-                      value: true,
-                      groupValue: deleteTasks,
-                      onChanged: (v) => setD(() => deleteTasks = v!),
-                    ),
-                  ],
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              RadioListTile<bool>(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr(
+                  'فقط لیست پاک شود و کارها به «همه کارها» منتقل شوند',
+                  'Delete list only; keep tasks in All Tasks',
+                )),
+                value: false,
+                groupValue: deleteTasks,
+                onChanged: (v) => setD(() => deleteTasks = v!),
+              ),
+              RadioListTile<bool>(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  tr(
+                    'لیست همراه با تمام کارهای داخل آن حذف شود (انتقال به سطل زباله)',
+                    'Delete list AND move all its tasks to Trash',
+                  ),
+                  style: const TextStyle(color: Colors.red),
                 ),
+                value: true,
+                groupValue: deleteTasks,
+                onChanged: (v) => setD(() => deleteTasks = v!),
+              ),
+            ],
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -1834,19 +2040,16 @@ Future<List<JsonRow>> _fetchAllRows(
 
       final countNum = (deletedCount as num?)?.toInt() ?? 0;
       if (countNum <= 0) {
-        _showMsg(tr(
-          'حذف انجام نشد. مطمئن شوید کد SQL مرحله ۱ را در Supabase اجرا کرده‌اید.',
-          'Delete failed. Ensure SQL setup is executed.',
-        ));
+        _showMsg(tr('حذف انجام نشد.', 'Delete failed.'));
         return;
       }
 
       if (mounted) {
-        final nowIso = DateTime.now().toUtc().toIso8601String();
         setState(() {
           lists.removeWhere((l) => targetIds.contains(l['id']));
           for (final id in targetIds) {
             myListRoles.remove(id);
+            _listOpenCounts.remove(id);
           }
           if (selectedListId != null && targetIds.contains(selectedListId)) {
             selectedListId = null;
@@ -1855,14 +2058,6 @@ Future<List<JsonRow>> _fetchAllRows(
           if (quickAddTargetListId != null &&
               targetIds.contains(quickAddTargetListId)) {
             quickAddTargetListId = null;
-          }
-          for (final t in _allTasks) {
-            if (targetIds.contains(t['list_id'])) {
-              t['list_id'] = null;
-              if (deleteTasks) {
-                t['deleted_at'] ??= nowIso;
-              }
-            }
           }
           listSelectionMode = false;
           selectedListIds.clear();
@@ -1875,6 +2070,7 @@ Future<List<JsonRow>> _fetchAllRows(
             : tr('لیست حذف شد و کارهای آن به «همه کارها» منتقل شدند.',
                 'List deleted; tasks moved to All Tasks.'),
       );
+      await _refreshTasks();
       await _refreshStorage();
     } catch (e) {
       _showMsg('${tr('خطا در حذف لیست:', 'Delete error:')} $e');
@@ -1932,7 +2128,7 @@ Future<List<JsonRow>> _fetchAllRows(
         'target_list_id': list['id'],
         'new_owner_id': selectedUid,
       });
-      await _loadInitialData();
+      await _loadInitialData(silent: true);
       _showMsg(tr('مدیر اصلی لیست تغییر کرد.', 'List owner updated.'));
     } catch (e) {
       _showMsg('$e');
@@ -2067,14 +2263,22 @@ Future<List<JsonRow>> _fetchAllRows(
     );
   }
 
-  Future<void> _showListContextMenu(
-      Offset pos, JsonRow list, List<JsonRow> allActiveTasks) async {
+  Future<void> _showListContextMenu(Offset pos, JsonRow list) async {
     final lid = list['id'] as String;
     final owner = _isOwnerOfList(lid);
     final selected = await showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(pos.dx, pos.dy, pos.dx + 1, pos.dy + 1),
       items: [
+        if (owner)
+          PopupMenuItem(
+            value: 'rename',
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.edit_outlined),
+              title: Text(tr('تغییر نام لیست', 'Rename List')),
+            ),
+          ),
         PopupMenuItem(
           value: 'select',
           child: ListTile(
@@ -2138,6 +2342,7 @@ Future<List<JsonRow>> _fetchAllRows(
       ],
     );
 
+    if (selected == 'rename') await _renameListDialog(list);
     if (selected == 'select') _toggleListSelection(lid);
     if (selected == 'copy') await _copyListDialog(list);
     if (selected == 'personal') await _customizeListPersonalDialog(list);
@@ -2145,10 +2350,19 @@ Future<List<JsonRow>> _fetchAllRows(
     if (selected == 'cleanup') await _cleanupCompletedFilesForList(list);
     if (selected == 'delete') await _deleteListsFlow([list]);
     if (selected == 'csv' && mounted) {
-      final listTasks =
-          allActiveTasks.where((t) => t['list_id'] == lid).toList();
-      await exportTasksCsvToClipboard(
-          context, list['title'] as String, listTasks, profilesMap);
+      final rows = await supabase
+          .from('tasks')
+          .select()
+          .eq('list_id', lid)
+          .isFilter('deleted_at', null);
+      if (mounted) {
+        await exportTasksCsvToClipboard(
+          context,
+          list['title'] as String,
+          List<JsonRow>.from(rows),
+          profilesMap,
+        );
+      }
     }
   }
 
@@ -2226,7 +2440,8 @@ Future<List<JsonRow>> _fetchAllRows(
               items: [
                 DropdownMenuItem<String?>(
                   value: null,
-                  child: Text(tr('بدون لیست (فقط همه کارها)', 'No List (All Tasks)')),
+                  child: Text(
+                      tr('بدون لیست (فقط همه کارها)', 'No List (All Tasks)')),
                 ),
                 ...editableLists.map((l) => DropdownMenuItem<String?>(
                       value: l['id'] as String,
@@ -2286,7 +2501,7 @@ Future<List<JsonRow>> _fetchAllRows(
     }
   }
 
-Future<void> _showMembersDialog() async {
+  Future<void> _showMembersDialog() async {
     if (selectedListId == null) return;
     final emailCtrl = TextEditingController();
     String selectedRole = 'member';
@@ -2512,6 +2727,7 @@ Future<void> _showMembersDialog() async {
     );
   }
 
+  // پنجره اعلان‌ها: دکمه «خواندن همه» بدون بستن پنجره همه را خوانده می‌کند
   Future<void> _showNotificationsDialog(List<String> allTags) async {
     final rows = await supabase
         .from('notifications')
@@ -2523,88 +2739,89 @@ Future<void> _showMembersDialog() async {
     if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
-        title: Row(
-          children: [
-            const Icon(Icons.notifications_active_outlined),
-            const SizedBox(width: 8),
-            Expanded(child: Text(tr('اعلان‌ها و منشن‌ها', 'Notifications'))),
-            TextButton(
-              onPressed: () async {
-                await supabase
-                    .from('notifications')
-                    .update({'is_read': true}).eq('user_id', currentUserId);
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: Text(tr('خواندن همه', 'Mark all read')),
-            ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+          title: Row(
+            children: [
+              const Icon(Icons.notifications_active_outlined),
+              const SizedBox(width: 8),
+              Expanded(child: Text(tr('اعلان‌ها و منشن‌ها', 'Notifications'))),
+              TextButton(
+                onPressed: () async {
+                  await supabase
+                      .from('notifications')
+                      .update({'is_read': true}).eq('user_id', currentUserId);
+                  setD(() {
+                    for (final n in items) {
+                      n['is_read'] = true;
+                    }
+                  });
+                },
+                child: Text(tr('خواندن همه', 'Mark all read')),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 400,
+            child: items.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(16),
+                    child:
+                        Text(tr('اعلان جدیدی وجود ندارد.', 'No notifications.')),
+                  )
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final n = items[i];
+                        final unread = n['is_read'] != true;
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            unread
+                                ? Icons.circle
+                                : Icons.notifications_none_rounded,
+                            size: unread ? 10 : 18,
+                            color: unread ? Colors.red : Colors.grey,
+                          ),
+                          title: Text(
+                            (n['title'] ?? '').toString(),
+                            style: TextStyle(
+                              fontWeight:
+                                  unread ? FontWeight.bold : FontWeight.normal,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '${n['body'] ?? ''}\n${formatAppDate(n['created_at'] as String?, withTime: true)}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded,
+                              size: 18, color: Colors.grey),
+                          onTap: () async {
+                            await supabase
+                                .from('notifications')
+                                .update({'is_read': true}).eq('id', n['id']);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            await _navigateToNotificationTarget(
+                              n['list_id'] as String?,
+                              n['task_id'] as String?,
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+          ),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('بستن', 'Close'))),
           ],
         ),
-        content: SizedBox(
-          width: 400,
-          child: items.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(tr('اعلان جدیدی وجود ندارد.', 'No notifications.')),
-                )
-              : ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 360),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: items.length,
-                    itemBuilder: (_, i) {
-                      final n = items[i];
-                      final unread = n['is_read'] != true;
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          unread
-                              ? Icons.circle
-                              : Icons.notifications_none_rounded,
-                          size: unread ? 10 : 18,
-                          color: unread ? Colors.red : Colors.grey,
-                        ),
-                        title: Text(
-                          (n['title'] ?? '').toString(),
-                          style: TextStyle(
-                            fontWeight:
-                                unread ? FontWeight.bold : FontWeight.normal,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${n['body'] ?? ''}\n${formatAppDate(n['created_at'] as String?, withTime: true)}',
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        trailing: const Icon(Icons.chevron_right_rounded,
-                            size: 18, color: Colors.grey),
-                        onTap: () async {
-                          await supabase
-                              .from('notifications')
-                              .update({'is_read': true}).eq('id', n['id']);
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          await _loadInitialData(silent: true);
-                          if (!mounted) return;
-                          final lid = n['list_id'] as String?;
-                          final tid = n['task_id'] as String?;
-                          if (lid != null &&
-                              lists.any((l) => l['id'] == lid)) {
-                            _selectList(lid);
-                          }
-                          if (tid != null) {
-                            _openTaskById(tid, allTags);
-                          }
-                        },
-                      );
-                    },
-                  ),
-                ),
-        ),
-        actions: [
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(tr('بستن', 'Close'))),
-        ],
       ),
     );
   }
@@ -2620,7 +2837,8 @@ Future<void> _showMembersDialog() async {
         ? overrideListId
         : (selectedListId ?? quickAddTargetListId);
     if (targetListId != null && !_canEditList(targetListId)) {
-      _showMsg(tr('دسترسی شما در این لیست فقط خواندنی است.', 'View-only access.'));
+      _showMsg(
+          tr('دسترسی شما در این لیست فقط خواندنی است.', 'View-only access.'));
       return;
     }
     if (overrideTitle == null) quickAddCtrl.clear();
@@ -2629,6 +2847,7 @@ Future<void> _showMembersDialog() async {
       final payload = <String, dynamic>{
         'list_id': targetListId,
         'title': title,
+        'sort_order': 0,
         'created_by': currentUserId,
         'created_by_name': currentUserName,
       };
@@ -2646,10 +2865,14 @@ Future<void> _showMembersDialog() async {
           .single();
       if (mounted) {
         setState(() {
-          _allTasks.removeWhere((t) => t['id'] == inserted['id']);
-          _allTasks.insert(0, JsonRow.from(inserted));
+          if (selectedListId == null ||
+              inserted['list_id'] == selectedListId) {
+            _currentTasks.removeWhere((t) => t['id'] == inserted['id']);
+            _currentTasks.insert(0, JsonRow.from(inserted));
+          }
         });
       }
+      unawaited(_refreshCounts());
     } catch (e) {
       _showMsg('$e');
     }
@@ -2681,46 +2904,20 @@ Future<void> _showMembersDialog() async {
     }
   }
 
-  bool _isToday(DateTime dt) {
-    final now = DateTime.now();
-    return dt.year == now.year && dt.month == now.month && dt.day == now.day;
-  }
-
   bool _isOverdue(DateTime dt) {
     final now = DateTime.now();
     final todayStart = DateTime(now.year, now.month, now.day);
     return dt.isBefore(todayStart);
   }
 
-  List<JsonRow> _getFilteredTasks(
-    List<JsonRow> allActiveTasks,
-    Map<String, List<JsonRow>> subtasksByTask,
-  ) {
-    var filtered = allActiveTasks.where((t) {
-      if (selectedListId != null) return t['list_id'] == selectedListId;
-      if (smartFilter == 'starred') {
-        if (t['is_starred'] != true) return false;
-        if (starredListFilterId != null &&
-            t['list_id'] != starredListFilterId) {
-          return false;
-        }
-        return true;
-      }
-      if (smartFilter == 'today') {
-        final d = DateTime.tryParse((t['due_date'] as String?) ?? '')?.toLocal();
-        return d != null && _isToday(d);
-      }
-      if (smartFilter == 'overdue') {
-        final d = DateTime.tryParse((t['due_date'] as String?) ?? '')?.toLocal();
-        return t['is_completed'] != true && d != null && _isOverdue(d);
-      }
-      if (smartFilter == 'assigned') {
-        if (t['assigned_to'] == currentUserId) return true;
-        final subs = subtasksByTask[t['id']] ?? [];
-        return subs.any((s) => s['assigned_to'] == currentUserId);
-      }
-      if (smartFilter == 'planned') {
-        return (t['due_date'] as String?) != null;
+  List<JsonRow> _getFilteredTasks() {
+    var filtered = _currentTasks.where((t) {
+      if (t['deleted_at'] != null) return false;
+      if (selectedListId == null &&
+          smartFilter == 'starred' &&
+          starredListFilterId != null &&
+          t['list_id'] != starredListFilterId) {
+        return false;
       }
       return true;
     }).toList();
@@ -2738,11 +2935,9 @@ Future<void> _showMembersDialog() async {
     int prioWeight(String? p) => p == 'urgent' ? 0 : (p == 'medium' ? 1 : 2);
     filtered.sort((a, b) {
       if (sortBy == 'manual') {
-        final ia = _manualOrderIds.indexOf(a['id'] as String);
-        final ib = _manualOrderIds.indexOf(b['id'] as String);
-        if (ia != -1 && ib != -1) return ia.compareTo(ib);
-        if (ia != -1) return -1;
-        if (ib != -1) return 1;
+        final oa = (a['sort_order'] as num?)?.toInt() ?? 0;
+        final ob = (b['sort_order'] as num?)?.toInt() ?? 0;
+        if (oa != ob) return oa.compareTo(ob);
         return ((b['created_at'] as String?) ?? '')
             .compareTo((a['created_at'] as String?) ?? '');
       }
@@ -2773,53 +2968,44 @@ Future<void> _showMembersDialog() async {
     return filtered;
   }
 
-  Widget _buildSidebar(
-    List<JsonRow> allActiveTasks,
-    Map<String, List<JsonRow>> subtasksByTask, {
-    bool closeDrawerOnTap = false,
-  }) {
+  Widget _buildSidebar({bool closeDrawerOnTap = false}) {
     final cs = Theme.of(context).colorScheme;
-    final totalAll = allActiveTasks.length;
-    final doneAll = allActiveTasks.where((t) => t['is_completed'] == true).length;
-    final openAll = totalAll - doneAll;
+    final isDesktop = MediaQuery.of(context).size.width >= 920;
 
-    final openTasks = allActiveTasks.where((t) => t['is_completed'] != true);
-    final starredCount = openTasks.where((t) => t['is_starred'] == true).length;
-    final todayCount = openTasks.where((t) {
-      final d = DateTime.tryParse((t['due_date'] as String?) ?? '')?.toLocal();
-      return d != null && _isToday(d);
-    }).length;
-    final overdueCount = openTasks.where((t) {
-      final d = DateTime.tryParse((t['due_date'] as String?) ?? '')?.toLocal();
-      return d != null && _isOverdue(d);
-    }).length;
-    final plannedCount =
-        openTasks.where((t) => (t['due_date'] as String?) != null).length;
-    final assignedCount = openTasks.where((t) {
-      if (t['assigned_to'] == currentUserId) return true;
-      final subs = subtasksByTask[t['id']] ?? [];
-      return subs.any((s) => s['assigned_to'] == currentUserId);
-    }).length;
+    final orderedSidebarLists = <JsonRow>[];
+    for (final folderName in appSettings.personalFolders) {
+      orderedSidebarLists.addAll(
+          lists.where((l) => appSettings.listToFolder[l['id']] == folderName));
+    }
+    final uncategorizedLists = lists
+        .where((l) => !appSettings.personalFolders
+            .contains(appSettings.listToFolder[l['id']]))
+        .toList();
+    orderedSidebarLists.addAll(uncategorizedLists);
 
     Widget buildListRow(JsonRow list) {
       final lid = list['id'] as String;
+      final listIdx = orderedSidebarLists.indexWhere((l) => l['id'] == lid);
       final isSel = !listSelectionMode && selectedListId == lid;
       final isChecked = listSelectionMode && selectedListIds.contains(lid);
-      final openInList = openTasks.where((t) => t['list_id'] == lid).length;
+      final openInList = (selectedListId == lid && !loadingTasks)
+          ? _currentTasks.where((t) => t['is_completed'] != true).length
+          : (_listOpenCounts[lid] ?? 0);
       final customColorVal = appSettings.listColors[lid];
       final iconColor =
           customColorVal != null ? Color(customColorVal) : cs.primary;
 
-      return DragTarget<JsonRow>(
+      final tileContent = DragTarget<_TaskDragData>(
         onWillAcceptWithDetails: (details) =>
             !listSelectionMode &&
             _canEditList(lid) &&
-            details.data['list_id'] != lid,
+            details.data.task['list_id'] != lid,
         onAcceptWithDetails: (details) async {
-          final task = details.data;
+          final task = details.data.task;
           await supabase
               .from('tasks')
               .update({'list_id': lid}).eq('id', task['id']);
+          await _refreshTasks();
           _showMsg(tr(
             'کار «${task['title']}» به لیست «${list['title']}» منتقل شد.',
             'Moved "${task['title']}" to "${list['title']}".',
@@ -2829,7 +3015,7 @@ Future<void> _showMembersDialog() async {
           final isHovering = candidateData.isNotEmpty;
           return GestureDetector(
             onSecondaryTapDown: (d) =>
-                _showListContextMenu(d.globalPosition, list, allActiveTasks),
+                _showListContextMenu(d.globalPosition, list),
             child: Container(
               margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
@@ -2849,7 +3035,8 @@ Future<void> _showMembersDialog() async {
                     ? Checkbox(
                         visualDensity: VisualDensity.compact,
                         value: isChecked,
-                        onChanged: (_) => _toggleListSelection(lid),
+                        onChanged: (_) => _toggleListSelection(lid,
+                            index: listIdx, ordered: orderedSidebarLists),
                       )
                     : Icon(Icons.list_alt_rounded, color: iconColor, size: 20),
                 title: Text(
@@ -2857,8 +3044,9 @@ Future<void> _showMembersDialog() async {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isSel ? cs.onPrimaryContainer : cs.onSurface,
-                    fontWeight:
-                        (isSel || isChecked) ? FontWeight.bold : FontWeight.normal,
+                    fontWeight: (isSel || isChecked)
+                        ? FontWeight.bold
+                        : FontWeight.normal,
                   ),
                 ),
                 trailing: listSelectionMode
@@ -2881,15 +3069,20 @@ Future<void> _showMembersDialog() async {
                               final pos = box != null
                                   ? box.localToGlobal(const Offset(120, 260))
                                   : const Offset(120, 260);
-                              _showListContextMenu(pos, list, allActiveTasks);
+                              _showListContextMenu(pos, list);
                             },
                           ),
                         ],
                       ),
-                onLongPress: () => _toggleListSelection(lid),
+                onLongPress: () => _toggleListSelection(lid,
+                    index: listIdx, ordered: orderedSidebarLists),
                 onTap: () {
-                  if (listSelectionMode) {
-                    _toggleListSelection(lid);
+                  final isCtrl = HardwareKeyboard.instance.isControlPressed ||
+                      HardwareKeyboard.instance.isMetaPressed;
+                  final isShift = HardwareKeyboard.instance.isShiftPressed;
+                  if (listSelectionMode || isCtrl || isShift) {
+                    _toggleListSelection(lid,
+                        index: listIdx, ordered: orderedSidebarLists);
                     return;
                   }
                   _selectList(lid);
@@ -2900,12 +3093,56 @@ Future<void> _showMembersDialog() async {
           );
         },
       );
-    }
 
-    final uncategorizedLists = lists
-        .where((l) => !appSettings.personalFolders
-            .contains(appSettings.listToFolder[l['id']]))
-        .toList();
+      final dragFeedback = Material(
+        elevation: 6,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 220,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: cs.primaryContainer,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: cs.primary),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.folder_copy_outlined, size: 18, color: cs.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  list['title'] as String,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: cs.onPrimaryContainer),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      // کشیدن و رها کردن لیست به داخل فولدرها (وب و اپ)
+      if (!listSelectionMode) {
+        if (isDesktop) {
+          return Draggable<_ListDragData>(
+            data: _ListDragData(list),
+            feedback: dragFeedback,
+            childWhenDragging: Opacity(opacity: 0.35, child: tileContent),
+            child: tileContent,
+          );
+        }
+        return LongPressDraggable<_ListDragData>(
+          data: _ListDragData(list),
+          feedback: dragFeedback,
+          childWhenDragging: Opacity(opacity: 0.35, child: tileContent),
+          child: tileContent,
+        );
+      }
+      return tileContent;
+    }
 
     final myUsername =
         (profilesMap[currentUserId]?['username'] ?? '').toString();
@@ -2964,30 +3201,8 @@ Future<void> _showMembersDialog() async {
               icon: Icons.inbox_rounded,
               color: cs.primary,
               title: tr('همه کارها', 'All Tasks'),
+              count: _countAllOpen,
               selected: selectedListId == null && smartFilter == 'all',
-              subtitleWidget: Row(
-                children: [
-                  Text(
-                    '${tr('کل:', 'All:')} ${toPersianDigits(totalAll.toString())}',
-                    style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.check_circle, size: 12, color: Colors.green),
-                  const SizedBox(width: 2),
-                  Text(
-                    toPersianDigits(doneAll.toString()),
-                    style: const TextStyle(fontSize: 10, color: Colors.green),
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.unpublished_outlined,
-                      size: 12, color: Colors.red),
-                  const SizedBox(width: 2),
-                  Text(
-                    toPersianDigits(openAll.toString()),
-                    style: const TextStyle(fontSize: 10, color: Colors.red),
-                  ),
-                ],
-              ),
               onTap: () {
                 _selectList(null, filter: 'all');
                 if (closeDrawerOnTap) Navigator.pop(context);
@@ -2997,7 +3212,7 @@ Future<void> _showMembersDialog() async {
               icon: Icons.star_rounded,
               color: Colors.amber.shade700,
               title: tr('ستاره‌دارها', 'Starred'),
-              count: starredCount,
+              count: _countStarred,
               selected: selectedListId == null && smartFilter == 'starred',
               onTap: () {
                 _selectList(null, filter: 'starred');
@@ -3008,7 +3223,7 @@ Future<void> _showMembersDialog() async {
               icon: Icons.wb_sunny_outlined,
               color: Colors.orange,
               title: tr('سررسید امروز', 'Due Today'),
-              count: todayCount,
+              count: _countToday,
               selected: selectedListId == null && smartFilter == 'today',
               onTap: () {
                 _selectList(null, filter: 'today');
@@ -3019,7 +3234,6 @@ Future<void> _showMembersDialog() async {
               icon: Icons.event_busy_outlined,
               color: Colors.red,
               title: tr('تاریخ‌گذشته‌ها', 'Overdue'),
-              count: overdueCount,
               selected: selectedListId == null && smartFilter == 'overdue',
               onTap: () {
                 _selectList(null, filter: 'overdue');
@@ -3030,7 +3244,7 @@ Future<void> _showMembersDialog() async {
               icon: Icons.assignment_ind_outlined,
               color: Colors.indigo,
               title: tr('واگذارشده به من', 'Assigned to Me'),
-              count: assignedCount,
+              count: _countAssigned,
               selected: selectedListId == null && smartFilter == 'assigned',
               onTap: () {
                 _selectList(null, filter: 'assigned');
@@ -3041,7 +3255,6 @@ Future<void> _showMembersDialog() async {
               icon: Icons.calendar_month_outlined,
               color: Colors.teal,
               title: tr('برنامه‌ریزی‌شده‌ها', 'Planned'),
-              count: plannedCount,
               selected: selectedListId == null && smartFilter == 'planned',
               onTap: () {
                 _selectList(null, filter: 'planned');
@@ -3049,83 +3262,103 @@ Future<void> _showMembersDialog() async {
               },
             ),
             const Divider(height: 12),
-            // نوار مدیریت و انتخاب چندتایی لیست‌ها
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-              child: listSelectionMode
-                  ? Row(
-                      children: [
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: tr('لغو انتخاب', 'Cancel'),
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: _exitListSelectionMode,
-                        ),
-                        Expanded(
-                          child: Text(
-                            '${toPersianDigits(selectedListIds.length.toString())} ${tr('لیست', 'selected')}',
-                            style: const TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: tr('انتخاب همه لیست‌ها', 'Select All Lists'),
-                          icon: const Icon(Icons.select_all_rounded, size: 18),
-                          onPressed: () {
-                            setState(() {
-                              if (selectedListIds.length == lists.length) {
-                                selectedListIds.clear();
-                                listSelectionMode = false;
-                              } else {
-                                selectedListIds.addAll(
-                                    lists.map((l) => l['id'] as String));
-                              }
-                            });
-                          },
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: tr('حذف لیست‌های انتخاب‌شده',
-                              'Delete Selected Lists'),
-                          icon: const Icon(Icons.delete_outline,
-                              size: 19, color: Colors.red),
-                          onPressed: selectedListIds.isEmpty
-                              ? null
-                              : () {
-                                  final targets = lists
-                                      .where((l) =>
-                                          selectedListIds.contains(l['id']))
-                                      .toList();
-                                  _deleteListsFlow(targets);
-                                },
-                        ),
-                      ],
-                    )
-                  : Row(
-                      children: [
-                        Text(
-                          tr('لیست‌ها', 'Lists'),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                        const Spacer(),
-                        if (lists.isNotEmpty)
+            // نوار مدیریت لیست‌ها (رها کردن لیست اینجا آن را از فولدر خارج می‌کند)
+            DragTarget<_ListDragData>(
+              onWillAcceptWithDetails: (d) =>
+                  appSettings.listToFolder[d.data.list['id']] != null,
+              onAcceptWithDetails: (d) async {
+                final lid = d.data.list['id'] as String;
+                await appSettings.assignListFolder(lid, null);
+                _showMsg(tr('لیست از فولدر خارج شد.', 'Removed from folder.'));
+              },
+              builder: (ctx, cand, _) => Container(
+                color: cand.isNotEmpty
+                    ? cs.primary.withAlpha(35)
+                    : Colors.transparent,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                child: listSelectionMode
+                    ? Row(
+                        children: [
                           IconButton(
                             visualDensity: VisualDensity.compact,
-                            tooltip: tr('انتخاب چندتایی لیست‌ها',
-                                'Select Multiple Lists'),
-                            icon: Icon(Icons.checklist_rtl_rounded,
-                                size: 18, color: cs.onSurfaceVariant),
-                            onPressed: () =>
-                                setState(() => listSelectionMode = true),
+                            tooltip: tr('لغو انتخاب', 'Cancel'),
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: _exitListSelectionMode,
                           ),
-                      ],
-                    ),
+                          Expanded(
+                            child: Text(
+                              '${toPersianDigits(selectedListIds.length.toString())} ${tr('لیست', 'selected')}',
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip:
+                                tr('انتخاب همه لیست‌ها', 'Select All Lists'),
+                            icon:
+                                const Icon(Icons.select_all_rounded, size: 18),
+                            onPressed: () {
+                              setState(() {
+                                if (selectedListIds.length == lists.length) {
+                                  selectedListIds.clear();
+                                  listSelectionMode = false;
+                                } else {
+                                  selectedListIds.addAll(
+                                      lists.map((l) => l['id'] as String));
+                                }
+                              });
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: tr('حذف لیست‌های انتخاب‌شده',
+                                'Delete Selected Lists'),
+                            icon: const Icon(Icons.delete_outline,
+                                size: 19, color: Colors.red),
+                            onPressed: selectedListIds.isEmpty
+                                ? null
+                                : () {
+                                    final targets = lists
+                                        .where((l) =>
+                                            selectedListIds.contains(l['id']))
+                                        .toList();
+                                    _deleteListsFlow(targets);
+                                  },
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Text(
+                            cand.isNotEmpty
+                                ? tr('رها کنید (خروج از فولدر)',
+                                    'Drop to remove from folder')
+                                : tr('لیست‌ها', 'Lists'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: cand.isNotEmpty
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (lists.isNotEmpty)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: tr('انتخاب چندتایی لیست‌ها',
+                                  'Select Multiple Lists'),
+                              icon: Icon(Icons.checklist_rtl_rounded,
+                                  size: 18, color: cs.onSurfaceVariant),
+                              onPressed: () =>
+                                  setState(() => listSelectionMode = true),
+                            ),
+                        ],
+                      ),
+              ),
             ),
             Expanded(
               child: loadingLists
@@ -3138,19 +3371,46 @@ Future<void> _showMembersDialog() async {
                                   appSettings.listToFolder[l['id']] ==
                                   folderName)
                               .toList();
-                          return ExpansionTile(
-                            initiallyExpanded: true,
-                            leading: Icon(Icons.folder_outlined,
-                                color: cs.primary, size: 20),
-                            title: Text(folderName,
-                                style: const TextStyle(
-                                    fontSize: 13, fontWeight: FontWeight.bold)),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 16),
-                              onPressed: () =>
-                                  appSettings.removePersonalFolder(folderName),
+                          return DragTarget<_ListDragData>(
+                            onWillAcceptWithDetails: (d) =>
+                                appSettings.listToFolder[d.data.list['id']] !=
+                                folderName,
+                            onAcceptWithDetails: (d) async {
+                              final lid = d.data.list['id'] as String;
+                              await appSettings.assignListFolder(
+                                  lid, folderName);
+                              _showMsg(tr(
+                                'لیست «${d.data.list['title']}» به فولدر «$folderName» منتقل شد.',
+                                'Moved list to "$folderName".',
+                              ));
+                            },
+                            builder: (ctx, cand, _) => Container(
+                              decoration: cand.isNotEmpty
+                                  ? BoxDecoration(
+                                      color: cs.primary.withAlpha(35),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                          color: cs.primary, width: 1.5),
+                                    )
+                                  : null,
+                              child: ExpansionTile(
+                                initiallyExpanded: true,
+                                leading: Icon(Icons.folder_outlined,
+                                    color: cs.primary, size: 20),
+                                title: Text(folderName,
+                                    style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold)),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline,
+                                      size: 16),
+                                  onPressed: () => appSettings
+                                      .removePersonalFolder(folderName),
+                                ),
+                                children:
+                                    folderLists.map(buildListRow).toList(),
+                              ),
                             ),
-                            children: folderLists.map(buildListRow).toList(),
                           );
                         }),
                         ...uncategorizedLists.map(buildListRow),
@@ -3234,7 +3494,6 @@ Future<void> _showMembersDialog() async {
     required bool selected,
     required VoidCallback onTap,
     int? count,
-    Widget? subtitleWidget,
   }) {
     final cs = Theme.of(context).colorScheme;
     return Container(
@@ -3254,7 +3513,6 @@ Future<void> _showMembersDialog() async {
             fontWeight: selected ? FontWeight.bold : FontWeight.normal,
           ),
         ),
-        subtitle: subtitleWidget,
         trailing: (count != null && count > 0)
             ? Text(
                 toPersianDigits(count.toString()),
@@ -3264,6 +3522,31 @@ Future<void> _showMembersDialog() async {
         onTap: onTap,
       ),
     );
+  }
+
+  Future<void> _reorderActiveTasks(
+      List<JsonRow> activeTasks, int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex == newIndex) return;
+    final reordered = List<JsonRow>.from(activeTasks);
+    final moved = reordered.removeAt(oldIndex);
+    reordered.insert(newIndex, moved);
+    for (int i = 0; i < reordered.length; i++) {
+      reordered[i]['sort_order'] = i;
+    }
+    setState(() {
+      final done =
+          _currentTasks.where((t) => t['is_completed'] == true).toList();
+      _currentTasks = [...reordered, ...done];
+    });
+    if (sortBy != 'manual') {
+      await appSettings.setSortBy('manual');
+    }
+    for (int i = 0; i < reordered.length; i++) {
+      await supabase
+          .from('tasks')
+          .update({'sort_order': i}).eq('id', reordered[i]['id']);
+    }
   }
 
   Widget _buildTasksPane(
@@ -3284,253 +3567,460 @@ Future<void> _showMembersDialog() async {
     final activeTasks =
         filtered.where((t) => t['is_completed'] != true).toList();
     final doneTasks = filtered.where((t) => t['is_completed'] == true).toList();
-
     final canAddHere = selectedListId == null || _canEditList(selectedListId);
+    final currentListObj = selectedListId != null
+        ? lists.where((l) => l['id'] == selectedListId).firstOrNull
+        : null;
 
-    return GestureDetector(
+    final allActiveSelected = activeTasks.isNotEmpty &&
+        activeTasks.every((t) => selectedTaskIds.contains(t['id']));
+    final allDoneSelected = doneTasks.isNotEmpty &&
+        doneTasks.every((t) => selectedTaskIds.contains(t['id']));
+
+    final innerContent = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
         if (selectedTaskId != null) {
           setState(() => selectedTaskId = null);
         }
       },
-      child: Container(
-        color: cs.surfaceContainerLow,
-        child: Column(
-          children: [
-            if (isStorageLow)
-              Container(
-                width: double.infinity,
-                color: Colors.red.shade700,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        color: Colors.white),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        tr(
-                          'هشدار کمبود فضا: فقط ${formatBytes(remaining)} باقی مانده است. از کلیک راست روی لیست‌ها، فایل‌های کارهای تیک‌خورده را پاکسازی کنید.',
-                          'Low storage: ${formatBytes(remaining)} left.',
+      child: Column(
+        children: [
+          // هدر پنجره لیست در نسخه وب/دسکتاپ (عنوان نرم‌افزار در نوار بالا ثابت است)
+          if (isDesktop)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: cs.surface,
+                border: Border(
+                    bottom:
+                        BorderSide(color: cs.outlineVariant.withAlpha(140))),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(14)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    selectedListId != null
+                        ? Icons.list_alt_rounded
+                        : Icons.inbox_rounded,
+                    color: cs.primary,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _getHeaderTitle(),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (currentListObj != null &&
+                      _isOwnerOfList(selectedListId!))
+                    IconButton(
+                      tooltip: tr('تغییر نام لیست', 'Rename List'),
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () => _renameListDialog(currentListObj),
+                    ),
+                  if (selectedListId != null)
+                    TextButton.icon(
+                      onPressed: _showMembersDialog,
+                      icon: const Icon(Icons.group_add_outlined, size: 18),
+                      label: Text(
+                        toPersianDigits(currentListMembers.length.toString()),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: tr('انتخاب چندتایی', 'Multi-select'),
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.checklist_rtl_rounded, size: 20),
+                    onPressed: () => setState(() => selectionMode = !selectionMode),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: tr('مرتب‌سازی', 'Sort'),
+                    icon: const Icon(Icons.sort_rounded, size: 20),
+                    onSelected: (v) => appSettings.setSortBy(v),
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                        value: 'manual',
+                        checked: sortBy == 'manual',
+                        child: Text(tr('ترتیب دستی (درگ)', 'Manual Order')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'created',
+                        checked: sortBy == 'created',
+                        child: Text(tr('جدیدترین‌ها', 'Newest')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'due',
+                        checked: sortBy == 'due',
+                        child: Text(tr('تاریخ سررسید', 'Due Date')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'priority',
+                        checked: sortBy == 'priority',
+                        child: Text(tr('اولویت', 'Priority')),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'starred',
+                        checked: sortBy == 'starred',
+                        child: Text(tr('ستاره‌دارها', 'Starred')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          if (isStorageLow)
+            Container(
+              width: double.infinity,
+              color: Colors.red.shade700,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      tr(
+                        'هشدار کمبود فضا: فقط ${formatBytes(remaining)} باقی مانده است.',
+                        'Low storage: ${formatBytes(remaining)} left.',
+                      ),
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (selectedListId == null && smartFilter == 'starred')
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: FilterChip(
+                      label: Text(tr('همه لیست‌ها', 'All Lists')),
+                      selected: starredListFilterId == null,
+                      onSelected: (_) =>
+                          setState(() => starredListFilterId = null),
+                    ),
+                  ),
+                  ...lists.map((l) => Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(l['title'] as String),
+                          selected: starredListFilterId == l['id'],
+                          onSelected: (_) => setState(
+                              () => starredListFilterId = l['id'] as String),
                         ),
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
+                      )),
+                ],
               ),
-            if (selectedListId == null && smartFilter == 'starred')
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Row(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: FilterChip(
-                        label: Text(tr('همه لیست‌ها', 'All Lists')),
-                        selected: starredListFilterId == null,
-                        onSelected: (_) =>
-                            setState(() => starredListFilterId = null),
-                      ),
-                    ),
-                    ...lists.map((l) => Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: FilterChip(
-                            label: Text(l['title'] as String),
-                            selected: starredListFilterId == l['id'],
-                            onSelected: (_) => setState(() =>
-                                starredListFilterId = l['id'] as String),
+            ),
+          if (canAddHere)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: cs.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.add, color: cs.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: quickAddCtrl,
+                          onSubmitted: (_) => _addTask(),
+                          decoration: InputDecoration(
+                            hintText: tr('افزودن کار جدید و فشردن Enter...',
+                                'Add a task + Enter...'),
+                            border: InputBorder.none,
+                            isDense: true,
                           ),
-                        )),
-                  ],
-                ),
-              ),
-            if (canAddHere)
-              Container(
-                margin: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: cs.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: cs.outlineVariant),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                        ),
+                      ),
+                      FilledButton(
+                        onPressed: _addTask,
+                        child: Text(tr('ثبت', 'Add')),
+                      ),
+                    ],
+                  ),
+                  if (selectedListId == null) ...[
+                    const Divider(height: 8),
                     Row(
                       children: [
-                        Icon(Icons.add, color: cs.primary),
+                        Icon(Icons.list_alt_rounded,
+                            size: 16, color: cs.onSurfaceVariant),
+                        const SizedBox(width: 6),
+                        Text(
+                          tr('لیست مقصد:', 'List:'),
+                          style: TextStyle(
+                              fontSize: 12, color: cs.onSurfaceVariant),
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: TextField(
-                            controller: quickAddCtrl,
-                            onSubmitted: (_) => _addTask(),
-                            decoration: InputDecoration(
-                              hintText: tr('افزودن کار جدید و فشردن Enter...',
-                                  'Add a task + Enter...'),
-                              border: InputBorder.none,
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String?>(
                               isDense: true,
+                              isExpanded: true,
+                              value: editableLists.any(
+                                      (l) => l['id'] == quickAddTargetListId)
+                                  ? quickAddTargetListId
+                                  : null,
+                              items: [
+                                DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text(
+                                    tr('بدون لیست (همه کارها)',
+                                        'No list (All Tasks)'),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                ...editableLists.map(
+                                  (l) => DropdownMenuItem<String?>(
+                                    value: l['id'] as String,
+                                    child: Text(
+                                      (l['title'] ?? '').toString(),
+                                      style: const TextStyle(fontSize: 12),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) =>
+                                  setState(() => quickAddTargetListId = v),
                             ),
                           ),
-                        ),
-                        FilledButton(
-                          onPressed: _addTask,
-                          child: Text(tr('ثبت', 'Add')),
                         ),
                       ],
                     ),
-                    if (selectedListId == null) ...[
-                      const Divider(height: 8),
-                      Row(
-                        children: [
-                          Icon(Icons.list_alt_rounded,
-                              size: 16, color: cs.onSurfaceVariant),
-                          const SizedBox(width: 6),
-                          Text(
-                            tr('لیست مقصد:', 'List:'),
-                            style: TextStyle(
-                                fontSize: 12, color: cs.onSurfaceVariant),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: DropdownButtonHideUnderline(
-                              child: DropdownButton<String?>(
-                                isDense: true,
-                                isExpanded: true,
-                                value: editableLists.any(
-                                        (l) => l['id'] == quickAddTargetListId)
-                                    ? quickAddTargetListId
-                                    : null,
-                                items: [
-                                  DropdownMenuItem<String?>(
-                                    value: null,
-                                    child: Text(
-                                      tr('بدون لیست (همه کارها)',
-                                          'No list (All Tasks)'),
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  ),
-                                  ...editableLists.map(
-                                    (l) => DropdownMenuItem<String?>(
-                                      value: l['id'] as String,
-                                      child: Text(
-                                        (l['title'] ?? '').toString(),
-                                        style: const TextStyle(fontSize: 12),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => quickAddTargetListId = v),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-            Expanded(
-              child: filtered.isEmpty
-                  ? Center(
-                      child: Text(
-                        tr('هیچ کاری در این بخش وجود ندارد.', 'No tasks here.'),
-                        style: TextStyle(color: cs.onSurfaceVariant),
-                      ),
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 84),
-                      children: [
-                        ReorderableListView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          buildDefaultDragHandles: false,
-                          itemCount: activeTasks.length,
-                          onReorder: (oldIndex, newIndex) async {
-                            if (newIndex > oldIndex) newIndex -= 1;
-                            final ids = activeTasks
-                                .map((t) => t['id'] as String)
-                                .toList();
-                            final moved = ids.removeAt(oldIndex);
-                            ids.insert(newIndex, moved);
-                            final rest = _manualOrderIds
-                                .where((id) => !ids.contains(id))
-                                .toList();
-                            setState(() {
-                              _manualOrderIds = [...ids, ...rest];
-                            });
-                            await _saveManualOrder();
-                            if (sortBy != 'manual') {
-                              await appSettings.setSortBy('manual');
-                            }
-                          },
-                          itemBuilder: (context, index) {
-                            final t = activeTasks[index];
-                            return KeyedSubtree(
-                              key: ValueKey(t['id']),
-                              child: _taskCard(
-                                t,
-                                isDesktop,
-                                subtasksByTask[t['id']] ?? [],
-                                listTitleMap,
-                                allTags,
-                                reorderIndex: index,
-                              ),
-                            );
-                          },
+            ),
+          Expanded(
+            child: loadingTasks
+                ? const Center(child: CircularProgressIndicator())
+                : filtered.isEmpty
+                    ? Center(
+                        child: Text(
+                          tr('هیچ کاری در این بخش وجود ندارد.',
+                              'No tasks here.'),
+                          style: TextStyle(color: cs.onSurfaceVariant),
                         ),
-                        if (doneTasks.isNotEmpty) ...[
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () => setState(
-                                () => showCompletedTasks = !showCompletedTasks),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  vertical: 10, horizontal: 4),
+                      )
+                    : ListView(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 84),
+                        children: [
+                          if (activeTasks.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
                               child: Row(
                                 children: [
-                                  Icon(
-                                    showCompletedTasks
-                                        ? Icons.expand_less_rounded
-                                        : Icons.expand_more_rounded,
-                                    size: 20,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 4),
                                   Text(
-                                    '${tr('انجام‌شده‌ها', 'Completed')} (${toPersianDigits(doneTasks.length.toString())})',
+                                    '${tr('تیک‌نخورده‌ها', 'Unchecked')} (${toPersianDigits(activeTasks.length.toString())})',
                                     style: TextStyle(
+                                      fontSize: 12.5,
                                       fontWeight: FontWeight.bold,
                                       color: cs.onSurfaceVariant,
                                     ),
                                   ),
+                                  const Spacer(),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                    ),
+                                    icon: Icon(
+                                      allActiveSelected
+                                          ? Icons.deselect_rounded
+                                          : Icons.select_all_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      allActiveSelected
+                                          ? tr('لغو انتخاب', 'Deselect')
+                                          : tr('انتخاب همه تیک‌نخورده‌ها',
+                                              'Select all unchecked'),
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        if (allActiveSelected) {
+                                          for (final t in activeTasks) {
+                                            selectedTaskIds.remove(t['id']);
+                                          }
+                                          if (selectedTaskIds.isEmpty) {
+                                            selectionMode = false;
+                                          }
+                                        } else {
+                                          selectionMode = true;
+                                          for (final t in activeTasks) {
+                                            selectedTaskIds
+                                                .add(t['id'] as String);
+                                          }
+                                        }
+                                      });
+                                    },
+                                  ),
                                 ],
                               ),
                             ),
-                          ),
-                          if (showCompletedTasks)
-                            ...doneTasks.map((t) => _taskCard(
-                                  t,
-                                  isDesktop,
-                                  subtasksByTask[t['id']] ?? [],
-                                  listTitleMap,
-                                  allTags,
-                                )),
+                            ReorderableListView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              buildDefaultDragHandles: false,
+                              itemCount: activeTasks.length,
+                              onReorder: (oldIndex, newIndex) =>
+                                  _reorderActiveTasks(
+                                      activeTasks, oldIndex, newIndex),
+                              itemBuilder: (context, index) {
+                                final t = activeTasks[index];
+                                return KeyedSubtree(
+                                  key: ValueKey(t['id']),
+                                  child: _taskCard(
+                                    t,
+                                    isDesktop,
+                                    subtasksByTask[t['id']] ?? [],
+                                    listTitleMap,
+                                    allTags,
+                                    reorderIndex: index,
+                                    orderedList: activeTasks,
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                          if (doneTasks.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 8, horizontal: 4),
+                              child: Row(
+                                children: [
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => setState(() =>
+                                        showCompletedTasks =
+                                            !showCompletedTasks),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 4, horizontal: 4),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            showCompletedTasks
+                                                ? Icons.expand_less_rounded
+                                                : Icons.expand_more_rounded,
+                                            size: 20,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            '${tr('انجام‌شده‌ها', 'Completed')} (${toPersianDigits(doneTasks.length.toString())})',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                    ),
+                                    icon: Icon(
+                                      allDoneSelected
+                                          ? Icons.deselect_rounded
+                                          : Icons.select_all_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      allDoneSelected
+                                          ? tr('لغو انتخاب', 'Deselect')
+                                          : tr('انتخاب همه تیک‌خورده‌ها',
+                                              'Select all checked'),
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        if (allDoneSelected) {
+                                          for (final t in doneTasks) {
+                                            selectedTaskIds.remove(t['id']);
+                                          }
+                                          if (selectedTaskIds.isEmpty) {
+                                            selectionMode = false;
+                                          }
+                                        } else {
+                                          selectionMode = true;
+                                          showCompletedTasks = true;
+                                          for (final t in doneTasks) {
+                                            selectedTaskIds
+                                                .add(t['id'] as String);
+                                          }
+                                        }
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (showCompletedTasks)
+                              ...doneTasks.asMap().entries.map((e) => _taskCard(
+                                    e.value,
+                                    isDesktop,
+                                    subtasksByTask[e.value['id']] ?? [],
+                                    listTitleMap,
+                                    allTags,
+                                    orderedList: doneTasks,
+                                    listIdx: e.key,
+                                  )),
+                          ],
                         ],
-                      ],
-                    ),
+                      ),
+          ),
+        ],
+      ),
+    );
+
+    if (isDesktop) {
+      return Container(
+        margin: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: cs.outlineVariant.withAlpha(160)),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(18),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
             ),
           ],
         ),
-      ),
-    );
+        clipBehavior: Clip.antiAlias,
+        child: innerContent,
+      );
+    }
+
+    return Container(color: cs.surfaceContainerLow, child: innerContent);
   }
 
   Widget _taskCard(
@@ -3540,9 +4030,12 @@ Future<void> _showMembersDialog() async {
     Map<String, String> listTitleMap,
     List<String> allTags, {
     int? reorderIndex,
+    List<JsonRow>? orderedList,
+    int? listIdx,
   }) {
     final cs = Theme.of(context).colorScheme;
     final taskId = task['id'] as String;
+    final effectiveIdx = reorderIndex ?? listIdx;
     final isDone = task['is_completed'] == true;
     final isStarred = task['is_starred'] == true;
     final isMultiSelected = selectionMode && selectedTaskIds.contains(taskId);
@@ -3618,16 +4111,17 @@ Future<void> _showMembersDialog() async {
                 ReorderableDragStartListener(
                   index: reorderIndex,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
                     child: Icon(Icons.drag_indicator_rounded,
-                        size: 18, color: cs.onSurfaceVariant.withAlpha(150)),
+                        size: 19, color: cs.onSurfaceVariant.withAlpha(170)),
                   ),
                 ),
               if (selectionMode)
                 Checkbox(
                   visualDensity: VisualDensity.compact,
                   value: isMultiSelected,
-                  onChanged: (_) => _toggleTaskSelection(taskId),
+                  onChanged: (_) => _toggleTaskSelection(taskId,
+                      index: effectiveIdx, ordered: orderedList),
                 )
               else
                 Checkbox(
@@ -3692,6 +4186,7 @@ Future<void> _showMembersDialog() async {
                             await logActivity(taskId, currentUserName,
                                 'کار را تیک زد (انجام شد)');
                           }
+                          unawaited(_refreshCounts());
                         }
                       : null,
                 ),
@@ -3851,13 +4346,21 @@ Future<void> _showMembersDialog() async {
                               .from('tasks')
                               .update({'is_starred': !isStarred})
                               .eq('id', taskId);
+                          unawaited(_refreshCounts());
                         }
                       : null,
                 ),
-          onLongPress: () => _toggleTaskSelection(taskId),
+          onLongPress: isDesktop
+              ? null
+              : () => _toggleTaskSelection(taskId,
+                  index: effectiveIdx, ordered: orderedList),
           onTap: () {
-            if (selectionMode) {
-              _toggleTaskSelection(taskId);
+            final isCtrl = HardwareKeyboard.instance.isControlPressed ||
+                HardwareKeyboard.instance.isMetaPressed;
+            final isShift = HardwareKeyboard.instance.isShiftPressed;
+            if (selectionMode || isCtrl || isShift) {
+              _toggleTaskSelection(taskId,
+                  index: effectiveIdx, ordered: orderedList);
               return;
             }
             _openTaskById(taskId, allTags);
@@ -3866,9 +4369,10 @@ Future<void> _showMembersDialog() async {
       ),
     );
 
+    // استفاده از LongPressDraggable روی دسکتاپ برای انتقال به لیست دیگر تا با دستگیره درگ بالا/پایین تداخل نکند
     if (isDesktop && !selectionMode && canEdit) {
-      return Draggable<JsonRow>(
-        data: task,
+      return LongPressDraggable<_TaskDragData>(
+        data: _TaskDragData(task),
         feedback: Material(
           elevation: 6,
           borderRadius: BorderRadius.circular(10),
@@ -3913,26 +4417,27 @@ Future<void> _showMembersDialog() async {
     final isDesktop = MediaQuery.of(context).size.width >= 920;
     final cs = Theme.of(context).colorScheme;
 
-    final allActiveTasks =
-        _allTasks.where((t) => t['deleted_at'] == null).toList();
-    final allTags = allActiveTasks
+    final filteredTasks = _getFilteredTasks();
+    final allTags = _currentTasks
         .expand((t) => List<String>.from((t['tags'] as List?) ?? []))
         .toSet()
         .toList();
 
     final subtasksByTask = <String, List<JsonRow>>{};
-    for (final s in _allSubtasks) {
+    for (final s in _currentSubtasks) {
       final tid = s['task_id'] as String;
       subtasksByTask.putIfAbsent(tid, () => []).add(s);
     }
 
-    final filteredTasks = _getFilteredTasks(allActiveTasks, subtasksByTask);
-
     final selectedTaskListId = selectedTaskId != null
-        ? allActiveTasks
+        ? _currentTasks
             .where((t) => t['id'] == selectedTaskId)
             .map((t) => t['list_id'] as String?)
             .firstOrNull
+        : null;
+
+    final currentListObj = selectedListId != null
+        ? lists.where((l) => l['id'] == selectedListId).firstOrNull
         : null;
 
     return Scaffold(
@@ -3955,8 +4460,8 @@ Future<void> _showMembersDialog() async {
                         selectedTaskIds.clear();
                         selectionMode = false;
                       } else {
-                        selectedTaskIds
-                            .addAll(filteredTasks.map((t) => t['id'] as String));
+                        selectedTaskIds.addAll(
+                            filteredTasks.map((t) => t['id'] as String));
                       }
                     });
                   },
@@ -3974,7 +4479,7 @@ Future<void> _showMembersDialog() async {
               ],
             )
           : AppBar(
-              titleSpacing: isDesktop ? null : 4,
+              titleSpacing: isDesktop ? 16 : 4,
               title: showSearch
                   ? TextField(
                       controller: searchCtrl,
@@ -3988,12 +4493,25 @@ Future<void> _showMembersDialog() async {
                       ),
                       onChanged: (v) => setState(() => searchQuery = v),
                     )
-                  : Text(
-                      _getHeaderTitle(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: isDesktop ? 18 : 16),
-                    ),
+                  : (isDesktop
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            HaLogoBadge(size: 30),
+                            SizedBox(width: 10),
+                            Text(
+                              'H.A. Tasks',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 18),
+                            ),
+                          ],
+                        )
+                      : Text(
+                          _getHeaderTitle(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16),
+                        )),
               actions: [
                 if (showSearch)
                   IconButton(
@@ -4009,46 +4527,9 @@ Future<void> _showMembersDialog() async {
                   )
                 else if (isDesktop) ...[
                   IconButton(
-                    tooltip: tr('انتخاب چندتایی', 'Multi-select'),
-                    icon: const Icon(Icons.checklist_rtl_rounded),
-                    onPressed: () => setState(() => selectionMode = true),
-                  ),
-                  IconButton(
                     tooltip: tr('جستجو', 'Search'),
                     icon: const Icon(Icons.search_rounded),
                     onPressed: () => setState(() => showSearch = true),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: tr('مرتب‌سازی', 'Sort'),
-                    icon: const Icon(Icons.sort_rounded),
-                    onSelected: (v) => appSettings.setSortBy(v),
-                    itemBuilder: (_) => [
-                      CheckedPopupMenuItem(
-                        value: 'manual',
-                        checked: sortBy == 'manual',
-                        child: Text(tr('ترتیب دستی (درگ)', 'Manual Order')),
-                      ),
-                      CheckedPopupMenuItem(
-                        value: 'created',
-                        checked: sortBy == 'created',
-                        child: Text(tr('جدیدترین‌ها', 'Newest')),
-                      ),
-                      CheckedPopupMenuItem(
-                        value: 'due',
-                        checked: sortBy == 'due',
-                        child: Text(tr('تاریخ سررسید', 'Due Date')),
-                      ),
-                      CheckedPopupMenuItem(
-                        value: 'priority',
-                        checked: sortBy == 'priority',
-                        child: Text(tr('اولویت', 'Priority')),
-                      ),
-                      CheckedPopupMenuItem(
-                        value: 'starred',
-                        checked: sortBy == 'starred',
-                        child: Text(tr('ستاره‌دارها', 'Starred')),
-                      ),
-                    ],
                   ),
                   StreamBuilder<List<JsonRow>>(
                     stream: _notificationsStream,
@@ -4067,19 +4548,8 @@ Future<void> _showMembersDialog() async {
                       );
                     },
                   ),
-                  if (selectedListId != null)
-                    TextButton.icon(
-                      style:
-                          TextButton.styleFrom(foregroundColor: cs.onPrimary),
-                      onPressed: _showMembersDialog,
-                      icon: const Icon(Icons.group_add_outlined),
-                      label: Text(
-                        toPersianDigits(currentListMembers.length.toString()),
-                      ),
-                    ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 8),
                 ] else ...[
-                  // حالت موبایل: نوار خلوت با زنگوله و منوی سه‌نقطه
                   StreamBuilder<List<JsonRow>>(
                     stream: _notificationsStream,
                     builder: (ctx, nSnap) {
@@ -4103,6 +4573,8 @@ Future<void> _showMembersDialog() async {
                     onSelected: (action) {
                       if (action == 'search') {
                         setState(() => showSearch = true);
+                      } else if (action == 'rename' && currentListObj != null) {
+                        _renameListDialog(currentListObj);
                       } else if (action == 'members') {
                         _showMembersDialog();
                       } else if (action == 'select') {
@@ -4132,7 +4604,10 @@ Future<void> _showMembersDialog() async {
                                 ),
                                 const Divider(),
                                 ...[
-                                  ('manual', tr('ترتیب دستی (درگ)', 'Manual Order')),
+                                  (
+                                    'manual',
+                                    tr('ترتیب دستی (درگ)', 'Manual Order')
+                                  ),
                                   ('created', tr('جدیدترین‌ها', 'Newest')),
                                   ('due', tr('تاریخ سررسید', 'Due Date')),
                                   ('priority', tr('اولویت', 'Priority')),
@@ -4168,109 +4643,7 @@ Future<void> _showMembersDialog() async {
                           ],
                         ),
                       ),
-                      if (selectedListId != null)
+                      if (currentListObj != null &&
+                          _isOwnerOfList(selectedListId!))
                         PopupMenuItem(
-                          value: 'members',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.group_add_outlined, size: 20),
-                              const SizedBox(width: 10),
-                              Text(
-                                '${tr('اعضای لیست', 'List Members')} (${toPersianDigits(currentListMembers.length.toString())})',
-                              ),
-                            ],
-                          ),
-                        ),
-                      PopupMenuItem(
-                        value: 'select',
-                        child: Row(
-                          children: [
-                            const Icon(Icons.checklist_rtl_rounded, size: 20),
-                            const SizedBox(width: 10),
-                            Text(tr('انتخاب چندتایی', 'Multi-select')),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'sort',
-                        child: Row(
-                          children: [
-                            const Icon(Icons.sort_rounded, size: 20),
-                            const SizedBox(width: 10),
-                            Text(tr('مرتب‌سازی', 'Sort')),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-      drawer: isDesktop
-          ? null
-          : Drawer(
-              child: _buildSidebar(
-                allActiveTasks,
-                subtasksByTask,
-                closeDrawerOnTap: true,
-              ),
-            ),
-      floatingActionButton: selectionMode
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: _showQuickAddTaskDialog,
-              icon: const Icon(Icons.add_task_rounded),
-              label: Text(tr('کار جدید', 'New Task')),
-            ),
-      body: isDesktop
-          ? Row(
-              children: [
-                SizedBox(
-                  width: 280,
-                  child: _buildSidebar(allActiveTasks, subtasksByTask),
-                ),
-                VerticalDivider(width: 1, color: cs.outlineVariant),
-                Expanded(
-                  flex: 3,
-                  child: _buildTasksPane(
-                    true,
-                    filteredTasks,
-                    subtasksByTask,
-                    allTags,
-                  ),
-                ),
-                if (selectedTaskId != null)
-                  Container(
-                    width: 420,
-                    decoration: BoxDecoration(
-                      color: cs.surface,
-                      border: Border(
-                        right: BorderSide(color: cs.outlineVariant),
-                      ),
-                    ),
-                    child: TaskDetailPanel(
-                      key: ValueKey(selectedTaskId),
-                      taskId: selectedTaskId!,
-                      profilesMap: profilesMap,
-                      existingTags: allTags,
-                      canEdit: _canEditList(selectedTaskListId),
-                      onStorageChanged: _refreshStorage,
-                      onTaskChanged: _refreshTasks,
-                      onClose: () => setState(() => selectedTaskId = null),
-                      onDeleted: () {
-                        setState(() => selectedTaskId = null);
-                        _refreshTasks();
-                      },
-                    ),
-                  ),
-              ],
-            )
-          : _buildTasksPane(
-              false,
-              filteredTasks,
-              subtasksByTask,
-              allTags,
-            ),
-    );
-  }
-}
+                          value: 'rename
