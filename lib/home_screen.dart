@@ -1,3 +1,6 @@
+import 'dart:convert';
+const int _currentAppBuild = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
+const String _currentUpdateNotes = String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -112,6 +115,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _checkAndroidPermissions();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       checkForAndroidUpdate(context);
+      _checkWhatsNewAndWebUpdate();
       initAndroidPushNotifications(
         onNotificationTap: (lid, tid, isUpdate) {
           if (isUpdate) {
@@ -277,10 +281,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _checkWhatsNewAndWebUpdate() async {
+    if (_currentAppBuild <= 0) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastSeen = prefs.getInt('last_seen_app_build');
+
+      // ۱. نمایش پنجره «تغییرات این نسخه» فقط یک‌بار بعد از آپدیت (وب و موبایل)
+      if (lastSeen != null &&
+          _currentAppBuild > lastSeen &&
+          _currentUpdateNotes.trim().isNotEmpty &&
+          mounted) {
+        await showDialog(
+          context: context,
+          useRootNavigator: true,
+          builder: (ctx) => AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.auto_awesome_rounded,
+                    color: Color(0xFF16A34A)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    tr(
+                      'تغییرات نسخه جدید (بیلد ${toPersianDigits(_currentAppBuild.toString())})',
+                      'What\'s New (Build $_currentAppBuild)',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Text(
+                _currentUpdateNotes.trim(),
+                style: const TextStyle(fontSize: 13.5, height: 1.6),
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('عالیه، متوجه شدم', 'Got it')),
+              ),
+            ],
+          ),
+        );
+      }
+      await prefs.setInt('last_seen_app_build', _currentAppBuild);
+
+      // ۲. بررسی نسخه جدید وب هنگام باز کردن صفحه (برای کاربرانی که صفحه کش‌شده دارند)
+      if (kIsWeb) {
+        final bytes = await supabase.storage
+            .from('app-releases')
+            .download('web_version.json');
+        final info = jsonDecode(utf8.decode(bytes));
+        final remoteBuild = (info['build'] as num?)?.toInt() ?? 0;
+        final remoteNotes = (info['notes'] ?? '').toString().trim();
+        if (remoteBuild > _currentAppBuild && mounted) {
+          _showWebUpdateDialog(
+            tr(
+              'نسخه جدید H.A. Tasks منتشر شد (بیلد ${toPersianDigits(remoteBuild.toString())})',
+              'New H.A. Tasks Update Available (Build $remoteBuild)',
+            ),
+            remoteNotes,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
   void _showWebUpdateDialog(String title, String body) {
     if (!mounted) return;
     showDialog(
       context: context,
+      useRootNavigator: true,
+      barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         title: Row(
           children: [
