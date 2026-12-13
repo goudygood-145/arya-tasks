@@ -203,12 +203,15 @@ jobs:
           EOF
 
       - name: Build APK
+        env:
+          UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
         run: |
           flutter pub get
           flutter build apk --release \
             --target-platform android-arm,android-arm64 \
             --build-number=${{ github.run_number }} \
-            --dart-define=APP_BUILD_NUMBER=${{ github.run_number }}
+            --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
+            --dart-define=APP_UPDATE_NOTES="$UPDATE_NOTES"
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/HA-Tasks.apk
 
       - name: Publish Latest Android Release to Supabase
@@ -290,6 +293,8 @@ jobs:
           cache: true
 
       - name: Generate Web files, Font & Green H.A. Logo
+        env:
+          UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
         run: |
           flutter create . --platforms=web
           git checkout -- pubspec.yaml lib/
@@ -319,7 +324,10 @@ jobs:
           sed -i 's/<title>[^<]*<\/title>/<title>H.A. Tasks<\/title>/' web/index.html
           flutter pub get
           sed -i 's/<html/<html dir="rtl" lang="fa"/' web/index.html
-          flutter build web --release --no-web-resources-cdn --base-href "/${{ github.event.repository.name }}/"
+          flutter build web --release --no-web-resources-cdn \
+            --base-href "/${{ github.event.repository.name }}/" \
+            --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
+            --dart-define=APP_UPDATE_NOTES="$UPDATE_NOTES"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -404,5 +412,18 @@ jobs:
               method='POST',
           )
           urllib.request.urlopen(req)
+          web_ver = json.dumps({"build": int(build_num), "notes": notes}).encode('utf-8')
+          req_v = urllib.request.Request(
+              f"{url}/storage/v1/object/app-releases/web_version.json",
+              data=web_ver,
+              headers={
+                  **headers,
+                  'Content-Type': 'application/json',
+                  'x-upsert': 'true',
+                  'cache-control': '0',
+              },
+              method='POST',
+          )
+          urllib.request.urlopen(req_v)
           print(f"Sent update notification to {len(rows)} users.")
           EOF
