@@ -1374,7 +1374,7 @@ extension _HomeScreenUI on _HomeScreenState {
             )
           : AppBar(
               titleSpacing: isDesktop ? 16 : 4,
-              title: showSearch
+              title: isSearching
                   ? TextField(
                       controller: searchCtrl,
                       autofocus: true,
@@ -1408,13 +1408,13 @@ extension _HomeScreenUI on _HomeScreenState {
                           style: const TextStyle(fontSize: 16),
                         ),
               actions: [
-                if (showSearch)
+                if (isSearching)
                   IconButton(
                     tooltip: tr('بستن جستجو', 'Close search'),
                     icon: const Icon(Icons.close),
                     onPressed: () {
                       _updateState(() {
-                        showSearch = false;
+                        isSearching = false;
                         searchCtrl.clear();
                         searchQuery = '';
                       });
@@ -1424,7 +1424,7 @@ extension _HomeScreenUI on _HomeScreenState {
                   IconButton(
                     tooltip: tr('جستجو', 'Search'),
                     icon: const Icon(Icons.search_rounded),
-                    onPressed: () => _updateState(() => showSearch = true),
+                    onPressed: () => _updateState(() => isSearching = true),
                   ),
                   StreamBuilder<List<JsonRow>>(
                     stream: _notificationsStream,
@@ -1467,7 +1467,7 @@ extension _HomeScreenUI on _HomeScreenState {
                     icon: const Icon(Icons.more_vert_rounded),
                     onSelected: (action) {
                       if (action == 'search') {
-                        _updateState(() => showSearch = true);
+                        _updateState(() => isSearching = true);
                       } else if (action == 'rename' && currentListObj != null) {
                         _renameListDialog(currentListObj);
                       } else if (action == 'members') {
