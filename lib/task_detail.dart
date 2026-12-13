@@ -2503,6 +2503,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                               return TextField(
                                 controller: ctrl,
                                 focusNode: focus,
+                                onTapOutside: (_) => focus.unfocus(),
                                 style: const TextStyle(fontSize: 12.5),
                                 onSubmitted: (v) {
                                   _addTag(task, v);
