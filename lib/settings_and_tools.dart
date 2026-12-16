@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'core.dart';
+import 'web_utils_stub.dart'
+    if (dart.library.js_interop) 'web_utils_web.dart';
 
 class UserSettingsDialog extends StatefulWidget {
   final Map<String, JsonRow> profilesMap;
@@ -307,35 +310,6 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                           : tr('ذخیره نام و آی‌دی', 'Save Profile')),
                     ),
                   ),
-                  if (_statusMsg != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: _statusIsError
-                            ? Colors.red.shade50
-                            : Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: _statusIsError
-                              ? Colors.red.shade400
-                              : Colors.green.shade400,
-                        ),
-                      ),
-                      child: Text(
-                        _statusMsg!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: _statusIsError
-                              ? Colors.red.shade900
-                              : Colors.green.shade900,
-                        ),
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
@@ -450,6 +424,116 @@ class _UserSettingsDialogState extends State<UserSettingsDialog> {
                     value: appSettings.soundEnabled,
                     onChanged: (v) => appSettings.setSound(v),
                   ),
+                  // تنظیمات اختصاصی اعلان وب (فقط روی نسخه وب نمایش داده می‌شود)
+                  if (kIsWeb) ...[
+                    const Divider(height: 24),
+                    Text(
+                      tr('تنظیمات اعلان در نسخه وب', 'Web Notification Settings'),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(tr(
+                          'نمایش اعلان‌ها روی صفحه و دسکتاپ',
+                          'Show On-Screen & Desktop Alerts')),
+                      subtitle: Text(
+                        tr(
+                          'دریافت اعلان در مرورگر و روی ویندوز حتی هنگام کار در برنامه‌های دیگر',
+                          'Show alerts inside the app and on desktop even when tab is in background',
+                        ),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      secondary: const Icon(Icons.notifications_active_outlined),
+                      value: appSettings.webNotifEnabled,
+                      onChanged: (v) {
+                        appSettings.setWebNotifEnabled(v);
+                        if (v) requestWebNotificationPermission();
+                      },
+                    ),
+                    if (appSettings.webNotifEnabled) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        tr('محل نمایش عمودی اعلان در صفحه:',
+                            'Vertical Position:'),
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<String>(
+                          segments: [
+                            ButtonSegment(
+                              value: 'top',
+                              label: Text(tr('بالای صفحه', 'Top')),
+                              icon: const Icon(Icons.vertical_align_top_rounded,
+                                  size: 16),
+                            ),
+                            ButtonSegment(
+                              value: 'bottom',
+                              label: Text(tr('پایین صفحه', 'Bottom')),
+                              icon: const Icon(
+                                  Icons.vertical_align_bottom_rounded,
+                                  size: 16),
+                            ),
+                          ],
+                          selected: {appSettings.webNotifVertical},
+                          onSelectionChanged: (s) =>
+                              appSettings.setWebNotifVertical(s.first),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        tr('محل نمایش افقی اعلان در صفحه:',
+                            'Horizontal Position:'),
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<String>(
+                          segments: [
+                            ButtonSegment(
+                              value: 'right',
+                              label: Text(tr('سمت راست', 'Right')),
+                            ),
+                            ButtonSegment(
+                              value: 'left',
+                              label: Text(tr('سمت چپ', 'Left')),
+                            ),
+                          ],
+                          selected: {appSettings.webNotifHorizontal},
+                          onSelectionChanged: (s) =>
+                              appSettings.setWebNotifHorizontal(s.first),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.desktop_windows_outlined,
+                              size: 18),
+                          label: Text(tr(
+                              'فعال‌سازی و تست اعلان دسکتاپ ویندوز',
+                              'Enable & Test Desktop Notification')),
+                          onPressed: () {
+                            requestWebNotificationPermission();
+                            showWebBrowserNotification(
+                              'H.A. Tasks',
+                              tr('اعلان دسکتاپ وب با موفقیت فعال شد!',
+                                  'Web desktop notifications are active!'),
+                            );
+                            _showMsg(tr(
+                              'درخواست مجوز اعلان به مرورگر ارسال شد. در صورت نمایش پیغام بالای مرورگر، روی Allow بزنید.',
+                              'Notification permission requested. Click Allow if prompted.',
+                            ));
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 12),
                   Row(
                     children: [
