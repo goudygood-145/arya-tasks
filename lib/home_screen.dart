@@ -11,6 +11,8 @@ import 'settings_and_tools.dart';
 import 'task_detail.dart';
 import 'updater_stub.dart' if (dart.library.io) 'updater_android.dart';
 import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
+import 'web_utils_stub.dart'
+    if (dart.library.js_interop) 'web_utils_web.dart';
 
 part 'home_ui.dart';
 
@@ -41,6 +43,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _countToday = 0;
   int _countAssigned = 0;
 
+  // مدیریت اعلان‌ها (کارکرد ۱۰۰٪ حتی بدون WebSocket در وب)
+  int _unreadNotifCount = 0;
+  final Set<String> _handledNotifIds = {};
+  bool _initialNotifsCaptured = false;
+  Timer? _notifPollTimer;
+  Timer? _webVersionTimer;
+  bool _webUpdateDialogShown = false;
+
   String? selectedListId;
   String? quickAddTargetListId;
   String smartFilter = 'all';
@@ -69,7 +79,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final searchCtrl = TextEditingController();
   StreamSubscription? _sessionSub;
   RealtimeChannel? _realtimeChannel;
-  late final Stream<List<JsonRow>> _notificationsStream;
   OverlayEntry? _topNotifOverlay;
 
   String get currentUserId => supabase.auth.currentUser!.id;
@@ -106,17 +115,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _notificationsStream = supabase
-        .from('notifications')
-        .stream(primaryKey: ['id'])
-        .eq('user_id', currentUserId);
     appSettings.addListener(_onSettingsChanged);
     _setupRealtimeSync();
     _initSessionWatch();
     _loadInitialData();
     _refreshStorage();
     _checkAndroidPermissions();
+    _startNotificationPolling();
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (kIsWeb && appSettings.webNotifEnabled) {
+        requestWebNotificationPermission();
+      }
       checkForAndroidUpdate(context);
       _checkWhatsNewAndWebUpdate();
       initAndroidPushNotifications(
@@ -136,11 +146,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _checkAndroidPermissions();
       _loadInitialData(silent: true);
+      unawaited(_pollNotifications());
     }
   }
 
   @override
   void dispose() {
+    _notifPollTimer?.cancel();
+    _webVersionTimer?.cancel();
     _topNotifOverlay?.remove();
     _topNotifOverlay = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -152,6 +165,61 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     quickAddCtrl.dispose();
     searchCtrl.dispose();
     super.dispose();
+  }
+
+  // بررسی دوره‌ای اعلان‌ها از طریق HTTP (برای اطمینان ۱۰۰٪ در وب حتی اگر WebSocket قطع باشد)
+  void _startNotificationPolling() {
+    unawaited(_pollNotifications());
+    _notifPollTimer?.cancel();
+    _notifPollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      unawaited(_pollNotifications());
+    });
+    if (kIsWeb) {
+      _webVersionTimer?.cancel();
+      _webVersionTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+        unawaited(_checkRemoteWebVersion());
+      });
+    }
+  }
+
+  Future<void> _pollNotifications() async {
+    if (!mounted) return;
+    try {
+      final rows = await supabase
+          .from('notifications')
+          .select()
+          .eq('user_id', currentUserId)
+          .order('created_at', ascending: false)
+          .limit(30);
+      final list = List<JsonRow>.from(rows);
+      final unreadCount = list.where((n) => n['is_read'] != true).length;
+
+      if (mounted && unreadCount != _unreadNotifCount) {
+        setState(() => _unreadNotifCount = unreadCount);
+      }
+
+      if (!_initialNotifsCaptured) {
+        _initialNotifsCaptured = true;
+        for (final n in list) {
+          final id = n['id']?.toString();
+          if (id != null) _handledNotifIds.add(id);
+        }
+        return;
+      }
+
+      // بررسی اعلان‌های جدید از قدیمی‌تر به جدیدتر
+      final newUnread = list
+          .where((n) =>
+              n['is_read'] != true &&
+              n['id'] != null &&
+              !_handledNotifIds.contains(n['id'].toString()))
+          .toList()
+          .reversed;
+
+      for (final n in newUnread) {
+        await _onIncomingNotification(n);
+      }
+    } catch (_) {}
   }
 
   Future<void> _navigateToNotificationTarget(String? lid, String? tid) async {
@@ -177,111 +245,139 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String? taskId,
   }) {
     if (!mounted) return;
+    if (kIsWeb && !appSettings.webNotifEnabled) return;
+
     _topNotifOverlay?.remove();
     final cs = Theme.of(context).colorScheme;
-    final entry = OverlayEntry(
-      builder: (ctx) => Positioned(
-        top: MediaQuery.of(ctx).padding.top + 12,
-        left: 14,
-        right: 14,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Material(
-              elevation: 10,
-              borderRadius: BorderRadius.circular(14),
-              color: cs.inverseSurface,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () async {
-                  _topNotifOverlay?.remove();
-                  _topNotifOverlay = null;
-                  if (notifId != null) {
-                    await supabase
-                        .from('notifications')
-                        .update({'is_read': true}).eq('id', notifId);
-                  }
-                  await _navigateToNotificationTarget(listId, taskId);
-                },
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  child: Row(
-                    children: [
-                      Icon(Icons.notifications_active_rounded,
-                          color: cs.inversePrimary, size: 22),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style: TextStyle(
-                                color: cs.onInverseSurface,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                            if (body.isNotEmpty)
-                              Text(
-                                body,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: cs.onInverseSurface.withAlpha(210),
-                                  fontSize: 12,
-                                ),
-                              ),
-                          ],
+    final isBottom = kIsWeb && appSettings.webNotifVertical == 'bottom';
+    final isRight = kIsWeb && appSettings.webNotifHorizontal == 'right';
+
+    final bannerCard = Material(
+      elevation: 10,
+      borderRadius: BorderRadius.circular(14),
+      color: cs.inverseSurface,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () async {
+          _topNotifOverlay?.remove();
+          _topNotifOverlay = null;
+          if (notifId != null) {
+            await supabase
+                .from('notifications')
+                .update({'is_read': true}).eq('id', notifId);
+            unawaited(_pollNotifications());
+          }
+          await _navigateToNotificationTarget(listId, taskId);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.notifications_active_rounded,
+                  color: cs.inversePrimary, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: cs.onInverseSurface,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                    if (body.isNotEmpty)
+                      Text(
+                        body,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: cs.onInverseSurface.withAlpha(210),
+                          fontSize: 12,
                         ),
                       ),
-                      if (listId != null || taskId != null)
-                        TextButton(
-                          onPressed: () async {
-                            _topNotifOverlay?.remove();
-                            _topNotifOverlay = null;
-                            if (notifId != null) {
-                              await supabase
-                                  .from('notifications')
-                                  .update({'is_read': true}).eq('id', notifId);
-                            }
-                            await _navigateToNotificationTarget(listId, taskId);
-                          },
-                          child: Text(
-                            tr('مشاهده', 'View'),
-                            style: TextStyle(
-                                color: cs.inversePrimary,
-                                fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        icon: Icon(Icons.close,
-                            size: 18, color: cs.onInverseSurface),
-                        onPressed: () {
-                          _topNotifOverlay?.remove();
-                          _topNotifOverlay = null;
-                        },
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-            ),
+              if (listId != null || taskId != null)
+                TextButton(
+                  onPressed: () async {
+                    _topNotifOverlay?.remove();
+                    _topNotifOverlay = null;
+                    if (notifId != null) {
+                      await supabase
+                          .from('notifications')
+                          .update({'is_read': true}).eq('id', notifId);
+                      unawaited(_pollNotifications());
+                    }
+                    await _navigateToNotificationTarget(listId, taskId);
+                  },
+                  child: Text(
+                    tr('مشاهده', 'View'),
+                    style: TextStyle(
+                        color: cs.inversePrimary, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon:
+                    Icon(Icons.close, size: 18, color: cs.onInverseSurface),
+                onPressed: () {
+                  _topNotifOverlay?.remove();
+                  _topNotifOverlay = null;
+                },
+              ),
+            ],
           ),
         ),
       ),
     );
+
+    final entry = OverlayEntry(
+      builder: (ctx) => Positioned(
+        top: isBottom ? null : (kIsWeb ? 16 : MediaQuery.of(ctx).padding.top + 12),
+        bottom: isBottom ? 18 : null,
+        left: kIsWeb ? (isRight ? null : 16) : 14,
+        right: kIsWeb ? (isRight ? 16 : null) : 14,
+        child: kIsWeb
+            ? ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: bannerCard,
+              )
+            : bannerCard,
+      ),
+    );
     _topNotifOverlay = entry;
     Overlay.of(context, rootOverlay: true).insert(entry);
-    Future.delayed(const Duration(seconds: 6), () {
+    Future.delayed(const Duration(seconds: 7), () {
       if (_topNotifOverlay == entry) {
         entry.remove();
         _topNotifOverlay = null;
       }
     });
+  }
+
+  Future<void> _checkRemoteWebVersion() async {
+    if (!kIsWeb || _currentAppBuild <= 0 || _webUpdateDialogShown) return;
+    try {
+      final bytes = await supabase.storage
+          .from('app-releases')
+          .download('web_version.json');
+      final info = jsonDecode(utf8.decode(bytes));
+      final remoteBuild = (info['build'] as num?)?.toInt() ?? 0;
+      final remoteNotes = (info['notes'] ?? '').toString().trim();
+      if (remoteBuild > _currentAppBuild && mounted) {
+        _webUpdateDialogShown = true;
+        _showWebUpdateDialog(
+          tr('نسخه جدید H.A. Tasks منتشر شد', 'New H.A. Tasks Update Available'),
+          remoteNotes,
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkWhatsNewAndWebUpdate() async {
@@ -290,7 +386,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       final lastSeen = prefs.getInt('last_seen_app_build');
 
-      // ۱. نمایش پنجره «تغییرات این نسخه» فقط یک‌بار بعد از آپدیت (وب و موبایل)
+      // نمایش پنجره «تغییرات این نسخه» فقط یک‌بار بعد از آپدیت (وب و موبایل)
       if (lastSeen != null &&
           _currentAppBuild > lastSeen &&
           _currentUpdateNotes.trim().isNotEmpty &&
@@ -306,10 +402,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    tr(
-                      'تغییرات نسخه جدید (بیلد ${toPersianDigits(_currentAppBuild.toString())})',
-                      'What\'s New (Build $_currentAppBuild)',
-                    ),
+                    tr('تغییرات نسخه جدید', 'What\'s New'),
                   ),
                 ),
               ],
@@ -331,23 +424,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       await prefs.setInt('last_seen_app_build', _currentAppBuild);
 
-      // ۲. بررسی نسخه جدید وب هنگام باز کردن صفحه (برای کاربرانی که صفحه کش‌شده دارند)
       if (kIsWeb) {
-        final bytes = await supabase.storage
-            .from('app-releases')
-            .download('web_version.json');
-        final info = jsonDecode(utf8.decode(bytes));
-        final remoteBuild = (info['build'] as num?)?.toInt() ?? 0;
-        final remoteNotes = (info['notes'] ?? '').toString().trim();
-        if (remoteBuild > _currentAppBuild && mounted) {
-          _showWebUpdateDialog(
-            tr(
-              'نسخه جدید H.A. Tasks منتشر شد (بیلد ${toPersianDigits(remoteBuild.toString())})',
-              'New H.A. Tasks Update Available (Build $remoteBuild)',
-            ),
-            remoteNotes,
-          );
-        }
+        await _checkRemoteWebVersion();
       }
     } catch (_) {}
   }
@@ -367,8 +445,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Expanded(child: Text(title)),
           ],
         ),
-        content: Text(
-          '${body.isNotEmpty ? '$body\n\n' : ''}${tr('برای اعمال تغییرات جدید، کلیدهای Ctrl + F5 را بزنید (یا صفحه مرورگر را رفرش کنید).', 'Press Ctrl + F5 (or refresh the page) to apply the new update.')}',
+        content: SingleChildScrollView(
+          child: Text(
+            '${body.isNotEmpty ? '$body\n\n' : ''}${tr('برای اعمال تغییرات جدید، کلیدهای Ctrl + F5 را بزنید (یا صفحه مرورگر را رفرش کنید).', 'Press Ctrl + F5 (or refresh the page) to apply the new update.')}',
+            style: const TextStyle(fontSize: 13.5, height: 1.6),
+          ),
         ),
         actions: [
           FilledButton(
@@ -382,6 +463,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _onIncomingNotification(JsonRow notif) async {
     if (notif['user_id'] != currentUserId) return;
+    final nid = notif['id']?.toString();
+    if (nid != null) {
+      if (_handledNotifIds.contains(nid)) return;
+      _handledNotifIds.add(nid);
+    }
+
     if (appSettings.soundEnabled) {
       try {
         await playTickSound();
@@ -403,9 +490,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             .from('notifications')
             .update({'is_read': true}).eq('id', notif['id']);
       }
+      unawaited(_pollNotifications());
       if (!mounted) return;
       if (kIsWeb) {
-        _showWebUpdateDialog(title, body);
+        if (!_webUpdateDialogShown) {
+          _webUpdateDialogShown = true;
+          _showWebUpdateDialog(title, body);
+        }
       } else {
         await checkForAndroidUpdate(context);
       }
@@ -413,15 +504,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     unawaited(_refreshTasks());
+    unawaited(_pollNotifications());
     if (!mounted) return;
 
-    _showTopNotificationBanner(
-      title: title,
-      body: body,
-      notifId: notif['id'] as String?,
-      listId: notif['list_id'] as String?,
-      taskId: notif['task_id'] as String?,
-    );
+    if (kIsWeb) {
+      if (appSettings.webNotifEnabled) {
+        showWebBrowserNotification(title, body);
+        _showTopNotificationBanner(
+          title: title,
+          body: body,
+          notifId: nid,
+          listId: notif['list_id'] as String?,
+          taskId: notif['task_id'] as String?,
+        );
+      }
+    } else {
+      _showTopNotificationBanner(
+        title: title,
+        body: body,
+        notifId: nid,
+        listId: notif['list_id'] as String?,
+        taskId: notif['task_id'] as String?,
+      );
+    }
   }
 
   void _setupRealtimeSync() {
@@ -2086,6 +2191,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               n['is_read'] = true;
                             }
                           });
+                          if (mounted) {
+                            setState(() => _unreadNotifCount = 0);
+                          }
                         },
                   child: Text(tr('خواندن همه', 'Mark all read')),
                 ),
@@ -2134,6 +2242,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               await supabase
                                   .from('notifications')
                                   .update({'is_read': true}).eq('id', n['id']);
+                              unawaited(_pollNotifications());
                               if (ctx.mounted) Navigator.pop(ctx);
                               final title = (n['title'] ?? '').toString();
                               if (title.contains('نسخه جدید') && !kIsWeb) {
