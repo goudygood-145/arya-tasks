@@ -48,6 +48,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   final commentCtrl = TextEditingController();
   final tagCtrl = TextEditingController();
   final ScrollController _chatScrollCtrl = ScrollController();
+  final FocusNode _commentFocusNode = FocusNode();
+  int _mentionHighlightIndex = 0;
 
   bool uploadingFile = false;
   List<JsonRow> listMembers = [];
@@ -91,6 +93,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   void initState() {
     super.initState();
     commentCtrl.addListener(_onCommentTextChanged);
+    _commentFocusNode.onKeyEvent = _handleMentionKeyEvent;
     _bindStreams();
   }
 
@@ -267,6 +270,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     commentCtrl.dispose();
     tagCtrl.dispose();
     _chatScrollCtrl.dispose();
+    _commentFocusNode.dispose();
     super.dispose();
   }
 
@@ -278,8 +282,55 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     final match = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(beforeCursor);
     final newQuery = match?.group(1);
     if (newQuery != _mentionQuery) {
-      setState(() => _mentionQuery = newQuery);
+      setState(() {
+        _mentionQuery = newQuery;
+        _mentionHighlightIndex = 0;
+      });
     }
+  }
+
+  KeyEventResult _handleMentionKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final candidates = _getMentionCandidates();
+    if (_mentionQuery == null || candidates.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      setState(() {
+        _mentionHighlightIndex =
+            (_mentionHighlightIndex + 1) % candidates.length;
+      });
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      setState(() {
+        _mentionHighlightIndex =
+            (_mentionHighlightIndex - 1 + candidates.length) %
+                candidates.length;
+      });
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+        event.logicalKey == LogicalKeyboardKey.tab) {
+      final p =
+          candidates[_mentionHighlightIndex.clamp(0, candidates.length - 1)];
+      final uname = (p['username'] ?? '').toString();
+      final fname = (p['full_name'] ?? '').toString();
+      final emailPrefix = (p['email'] ?? '').toString().split('@').first;
+      final handle = uname.isNotEmpty
+          ? uname
+          : (fname.isNotEmpty ? fname : emailPrefix);
+      _insertMention(handle);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      setState(() => _mentionQuery = null);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _insertMention(String handle) {
@@ -2775,6 +2826,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 Expanded(
                   child: TextField(
                     controller: commentCtrl,
+                    focusNode: _commentFocusNode,
                     style: const TextStyle(fontSize: 12.5),
                     onSubmitted: (_) => _addComment(task),
                     decoration: InputDecoration(
