@@ -252,7 +252,6 @@ extension _HomeScreenUI on _HomeScreenState {
               },
             ),
             const Divider(height: 12),
-            // نوار مدیریت لیست‌ها (مقصد درگ برای خارج کردن لیست از فولدر)
             DragTarget<String>(
               onWillAcceptWithDetails: (d) =>
                   appSettings.listToFolder[d.data] != null,
@@ -549,7 +548,6 @@ extension _HomeScreenUI on _HomeScreenState {
 
     final innerContent = Column(
       children: [
-        // هدر پنجره لیست در نمای وب/دسکتاپ (در حالی که عنوان H.A. Tasks بالا ثابت می‌ماند)
         if (isDesktop)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1334,6 +1332,16 @@ extension _HomeScreenUI on _HomeScreenState {
         ? lists.where((l) => l['id'] == selectedListId).firstOrNull
         : null;
 
+    final notifBellButton = IconButton(
+      tooltip: tr('اعلان‌ها', 'Notifications'),
+      onPressed: () => _showNotificationsDialog(allTags),
+      icon: Badge(
+        isLabelVisible: _unreadNotifCount > 0,
+        label: Text(toPersianDigits(_unreadNotifCount.toString())),
+        child: const Icon(Icons.notifications_outlined),
+      ),
+    );
+
     return Scaffold(
       appBar: selectionMode
           ? AppBar(
@@ -1426,42 +1434,10 @@ extension _HomeScreenUI on _HomeScreenState {
                     icon: const Icon(Icons.search_rounded),
                     onPressed: () => _updateState(() => isSearching = true),
                   ),
-                  StreamBuilder<List<JsonRow>>(
-                    stream: _notificationsStream,
-                    builder: (ctx, nSnap) {
-                      final unread = (nSnap.data ?? [])
-                          .where((n) => n['is_read'] != true)
-                          .length;
-                      return IconButton(
-                        tooltip: tr('اعلان‌ها', 'Notifications'),
-                        onPressed: () => _showNotificationsDialog(allTags),
-                        icon: Badge(
-                          isLabelVisible: unread > 0,
-                          label: Text(toPersianDigits(unread.toString())),
-                          child: const Icon(Icons.notifications_outlined),
-                        ),
-                      );
-                    },
-                  ),
+                  notifBellButton,
                   const SizedBox(width: 6),
                 ] else ...[
-                  StreamBuilder<List<JsonRow>>(
-                    stream: _notificationsStream,
-                    builder: (ctx, nSnap) {
-                      final unread = (nSnap.data ?? [])
-                          .where((n) => n['is_read'] != true)
-                          .length;
-                      return IconButton(
-                        tooltip: tr('اعلان‌ها', 'Notifications'),
-                        onPressed: () => _showNotificationsDialog(allTags),
-                        icon: Badge(
-                          isLabelVisible: unread > 0,
-                          label: Text(toPersianDigits(unread.toString())),
-                          child: const Icon(Icons.notifications_outlined),
-                        ),
-                      );
-                    },
-                  ),
+                  notifBellButton,
                   PopupMenuButton<String>(
                     tooltip: tr('گزینه‌های بیشتر', 'More options'),
                     icon: const Icon(Icons.more_vert_rounded),
@@ -1596,12 +1572,10 @@ extension _HomeScreenUI on _HomeScreenState {
           (selectionMode || (isDesktop && selectedTaskId != null))
               ? null
               : FloatingActionButton.extended(
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: _showQuickAddTaskDialog,
-              icon: const Icon(Icons.add_task_rounded),
-              label: Text(tr('کار جدید', 'New Task')),
-            ),
+                  onPressed: _showQuickAddTaskDialog,
+                  icon: const Icon(Icons.add_task_rounded),
+                  label: Text(tr('کار جدید', 'New Task')),
+                ),
       body: isDesktop
           ? Row(
               children: [
