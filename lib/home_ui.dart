@@ -1592,7 +1592,10 @@ extension _HomeScreenUI on _HomeScreenState {
           : Drawer(
               child: _buildSidebar(closeDrawerOnTap: true),
             ),
-      floatingActionButton: selectionMode
+      floatingActionButton:
+          (selectionMode || (isDesktop && selectedTaskId != null))
+              ? null
+              : FloatingActionButton.extended(
           ? null
           : FloatingActionButton.extended(
               onPressed: _showQuickAddTaskDialog,
