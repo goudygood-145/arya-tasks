@@ -204,17 +204,26 @@ jobs:
           EOF
 
       - name: Build APK
+        env:
+          BUILD_NUM: ${{ github.run_number }}
         run: |
-          NOTES="$UPDATE_NOTES"
-          if [ -z "$NOTES" ] && [ -f "CHANGELOG.txt" ]; then
-            NOTES=$(cat CHANGELOG.txt)
-          fi
+          python3 - << 'EOF'
+          import json, os
+          notes = os.environ.get('UPDATE_NOTES', '').strip()
+          if not notes and os.path.exists('CHANGELOG.txt'):
+              with open('CHANGELOG.txt', 'r', encoding='utf-8') as f:
+                  notes = f.read().strip()
+          with open('defines.json', 'w', encoding='utf-8') as f:
+              json.dump({
+                  'APP_BUILD_NUMBER': int(os.environ['BUILD_NUM']),
+                  'APP_UPDATE_NOTES': notes,
+              }, f, ensure_ascii=False)
+          EOF
           flutter pub get
           flutter build apk --release \
             --target-platform android-arm64 \
             --build-number=${{ github.run_number }} \
-            --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
-            --dart-define=APP_UPDATE_NOTES="$NOTES"
+            --dart-define-from-file=defines.json
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/HA-Tasks.apk
 
       - name: Publish Latest Android Release to Supabase
@@ -305,11 +314,9 @@ jobs:
           cache: true
 
       - name: Generate Web files, Font & Green H.A. Logo
+        env:
+          BUILD_NUM: ${{ github.run_number }}
         run: |
-          NOTES="$UPDATE_NOTES"
-          if [ -z "$NOTES" ] && [ -f "CHANGELOG.txt" ]; then
-            NOTES=$(cat CHANGELOG.txt)
-          fi
           flutter create . --platforms=web
           git checkout -- pubspec.yaml lib/
           mkdir -p assets/fonts
@@ -337,11 +344,22 @@ jobs:
           EOF
           sed -i 's/<title>[^<]*<\/title>/<title>H.A. Tasks<\/title>/' web/index.html
           sed -i 's/<html/<html dir="rtl" lang="fa"/' web/index.html
+          python3 - << 'EOF'
+          import json, os
+          notes = os.environ.get('UPDATE_NOTES', '').strip()
+          if not notes and os.path.exists('CHANGELOG.txt'):
+              with open('CHANGELOG.txt', 'r', encoding='utf-8') as f:
+                  notes = f.read().strip()
+          with open('defines.json', 'w', encoding='utf-8') as f:
+              json.dump({
+                  'APP_BUILD_NUMBER': int(os.environ['BUILD_NUM']),
+                  'APP_UPDATE_NOTES': notes,
+              }, f, ensure_ascii=False)
+          EOF
           flutter pub get
           flutter build web --release --no-web-resources-cdn \
             --base-href "/${{ github.event.repository.name }}/" \
-            --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
-            --dart-define=APP_UPDATE_NOTES="$NOTES"
+            --dart-define-from-file=defines.json
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
