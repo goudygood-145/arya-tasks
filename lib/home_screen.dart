@@ -469,10 +469,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (status.isDenied || status.isPermanentlyDenied) {
         await Permission.notification.request();
       }
-      final batStatus = await Permission.ignoreBatteryOptimizations.status;
-      if (!batStatus.isGranted) {
-        await Permission.ignoreBatteryOptimizations.request();
-      }
     } catch (_) {}
   }
 
