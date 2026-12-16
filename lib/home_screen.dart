@@ -18,8 +18,17 @@ part 'home_ui.dart';
 
 const int _currentAppBuild =
     int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 0);
-const String _currentUpdateNotes =
-    String.fromEnvironment('APP_UPDATE_NOTES', defaultValue: '');
+const String _currentUpdateNotesB64 =
+    String.fromEnvironment('APP_UPDATE_NOTES_B64', defaultValue: '');
+
+String get _currentUpdateNotes {
+  if (_currentUpdateNotesB64.isEmpty) return '';
+  try {
+    return utf8.decode(base64Decode(_currentUpdateNotesB64));
+  } catch (_) {
+    return '';
+  }
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
