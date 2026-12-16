@@ -293,6 +293,7 @@ jobs:
         with:
           name: HA-Tasks
           path: build/app/outputs/flutter-apk/HA-Tasks.apk
+          retention-days: 7
 
   build-and-deploy-web:
     runs-on: ubuntu-latest
@@ -360,6 +361,7 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/web
+          retention-days: 1
 
       - name: Wait for artifact propagation
         run: sleep 5
