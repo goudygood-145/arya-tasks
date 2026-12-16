@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       update_notes:
-        description: 'توضیح کوتاه تغییرات این نسخه (اختیاری)'
+        description: 'توضیح کوتاه (خالی بگذارید تا از فایل چندخطی CHANGELOG.txt خوانده شود)'
         type: string
         default: ''
 
@@ -34,6 +34,7 @@ jobs:
     env:
       SUPABASE_URL: 'https://kvkgyrifhqiukgjkojyx.supabase.co'
       SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
     steps:
       - uses: actions/checkout@v4
 
@@ -116,8 +117,9 @@ jobs:
           flutter create . --platforms=android
           git checkout -- pubspec.yaml lib/
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"\/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-          sed -i 's/<\/application>/<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
-          sed -i 's/<\/application>/<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="ha_tasks_high"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<\/application>/<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"\/>\n    <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="ha_tasks_high"\/>\n    <\/application>/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="H.A. Tasks"/' android/app/src/main/AndroidManifest.xml
+          mkdir -p android/app/src/main/kotlin/com/example/arya_tasks
           cat << 'KTEOF' > android/app/src/main/kotlin/com/example/arya_tasks/MainActivity.kt
           package com.example.arya_tasks
 
@@ -129,23 +131,22 @@ jobs:
 
           class MainActivity : FlutterActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
-               super.onCreate(savedInstanceState)
-               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                   val channel = NotificationChannel(
-                       "ha_tasks_high",
-                       "اعلان‌های فوری H.A. Tasks",
-                       NotificationManager.IMPORTANCE_HIGH
-                   ).apply {
-                       description = "اعلان پیام‌ها، منشن‌ها و تغییرات کارها"
-                       enableVibration(true)
-                   }
-                   val manager = getSystemService(NotificationManager::class.java)
-                   manager?.createNotificationChannel(channel)
-               }
-           }
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel(
+                          "ha_tasks_high",
+                          "اعلان‌های فوری H.A. Tasks",
+                          NotificationManager.IMPORTANCE_HIGH
+                      ).apply {
+                          description = "اعلان پیام‌ها، منشن‌ها و تغییرات کارها"
+                          enableVibration(true)
+                      }
+                      val manager = getSystemService(NotificationManager::class.java)
+                      manager?.createNotificationChannel(channel)
+                  }
+              }
           }
           KTEOF
-          sed -i 's/android:label="[^"]*"/android:label="H.A. Tasks"/' android/app/src/main/AndroidManifest.xml
           python3 - << 'EOF'
           import os, re, shutil
 
@@ -203,15 +204,17 @@ jobs:
           EOF
 
       - name: Build APK
-        env:
-          UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
         run: |
+          NOTES="$UPDATE_NOTES"
+          if [ -z "$NOTES" ] && [ -f "CHANGELOG.txt" ]; then
+            NOTES=$(cat CHANGELOG.txt)
+          fi
           flutter pub get
           flutter build apk --release \
             --target-platform android-arm64 \
             --build-number=${{ github.run_number }} \
             --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
-            --dart-define=APP_UPDATE_NOTES="$UPDATE_NOTES"
+            --dart-define=APP_UPDATE_NOTES="$NOTES"
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/HA-Tasks.apk
 
       - name: Publish Latest Android Release to Supabase
@@ -224,6 +227,10 @@ jobs:
           url = os.environ['SUPABASE_URL'].rstrip('/')
           key = os.environ['SUPABASE_SERVICE_KEY'].strip()
           build_num = int(os.environ['BUILD_NUM'])
+          notes = os.environ.get('UPDATE_NOTES', '').strip()
+          if not notes and os.path.exists('CHANGELOG.txt'):
+              with open('CHANGELOG.txt', 'r', encoding='utf-8') as nf:
+                  notes = nf.read().strip()
 
           headers = {'apikey': key, 'User-Agent': 'HA-Tasks-Build/1.0'}
           if key.startswith('eyJ'):
@@ -257,7 +264,10 @@ jobs:
           urllib.request.urlopen(req)
 
           apk_public_url = f"{url}/storage/v1/object/public/app-releases/HA-Tasks.apk?v={build_num}"
-          version_data = json.dumps({"build": build_num, "apk_url": apk_public_url}).encode('utf-8')
+          version_data = json.dumps(
+              {"build": build_num, "apk_url": apk_public_url, "notes": notes},
+              ensure_ascii=False,
+          ).encode('utf-8')
           req = urllib.request.Request(
               f"{url}/storage/v1/object/app-releases/version.json",
               data=version_data,
@@ -284,6 +294,8 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
     steps:
       - uses: actions/checkout@v4
 
@@ -293,9 +305,11 @@ jobs:
           cache: true
 
       - name: Generate Web files, Font & Green H.A. Logo
-        env:
-          UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
         run: |
+          NOTES="$UPDATE_NOTES"
+          if [ -z "$NOTES" ] && [ -f "CHANGELOG.txt" ]; then
+            NOTES=$(cat CHANGELOG.txt)
+          fi
           flutter create . --platforms=web
           git checkout -- pubspec.yaml lib/
           mkdir -p assets/fonts
@@ -322,12 +336,12 @@ jobs:
           img.resize((512, 512), Image.LANCZOS).save("web/icons/Icon-maskable-512.png")
           EOF
           sed -i 's/<title>[^<]*<\/title>/<title>H.A. Tasks<\/title>/' web/index.html
-          flutter pub get
           sed -i 's/<html/<html dir="rtl" lang="fa"/' web/index.html
+          flutter pub get
           flutter build web --release --no-web-resources-cdn \
             --base-href "/${{ github.event.repository.name }}/" \
             --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
-            --dart-define=APP_UPDATE_NOTES="$UPDATE_NOTES"
+            --dart-define=APP_UPDATE_NOTES="$NOTES"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -360,6 +374,8 @@ jobs:
       UPDATE_NOTES: ${{ github.event.inputs.update_notes }}
       BUILD_NUM: ${{ github.run_number }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Send Update Notification to All Active Users
         run: |
           python3 - << 'EOF'
@@ -369,11 +385,28 @@ jobs:
           key = os.environ['SUPABASE_SERVICE_KEY'].strip()
           android_pub = os.environ.get('ANDROID_PUBLISHED', 'false') == 'true'
           notes = os.environ.get('UPDATE_NOTES', '').strip()
+          if not notes and os.path.exists('CHANGELOG.txt'):
+              with open('CHANGELOG.txt', 'r', encoding='utf-8') as nf:
+                  notes = nf.read().strip()
           build_num = os.environ.get('BUILD_NUM', '')
 
           headers = {'apikey': key, 'User-Agent': 'HA-Tasks-Build/1.0'}
           if key.startswith('eyJ'):
               headers['Authorization'] = f'Bearer {key}'
+
+          web_ver = json.dumps({"build": int(build_num), "notes": notes}, ensure_ascii=False).encode('utf-8')
+          req_v = urllib.request.Request(
+              f"{url}/storage/v1/object/app-releases/web_version.json",
+              data=web_ver,
+              headers={
+                  **headers,
+                  'Content-Type': 'application/json',
+                  'x-upsert': 'true',
+                  'cache-control': '0',
+              },
+              method='POST',
+          )
+          urllib.request.urlopen(req_v)
 
           req = urllib.request.Request(
               f"{url}/rest/v1/profiles?select=id,is_active",
@@ -388,10 +421,10 @@ jobs:
               raise SystemExit(0)
 
           if android_pub:
-              title = f"نسخه جدید H.A. Tasks منتشر شد (بیلد {build_num})"
+              title = "نسخه جدید H.A. Tasks منتشر شد"
               default_body = "برای دریافت آخرین تغییرات، در موبایل روی این اعلان بزنید و در وب کلیدهای Ctrl + F5 را بزنید."
           else:
-              title = f"بروزرسانی نسخه وب H.A. Tasks (بیلد {build_num})"
+              title = "بروزرسانی نسخه وب H.A. Tasks"
               default_body = "تغییرات جدید نسخه وب اعمال شد. لطفاً کلیدهای Ctrl + F5 را بزنید."
 
           body = f"{notes}\n{default_body}" if notes else default_body
@@ -403,7 +436,7 @@ jobs:
 
           req = urllib.request.Request(
               f"{url}/rest/v1/notifications",
-              data=json.dumps(rows).encode('utf-8'),
+              data=json.dumps(rows, ensure_ascii=False).encode('utf-8'),
               headers={
                   **headers,
                   'Content-Type': 'application/json',
@@ -412,18 +445,5 @@ jobs:
               method='POST',
           )
           urllib.request.urlopen(req)
-          web_ver = json.dumps({"build": int(build_num), "notes": notes}).encode('utf-8')
-          req_v = urllib.request.Request(
-              f"{url}/storage/v1/object/app-releases/web_version.json",
-              data=web_ver,
-              headers={
-                  **headers,
-                  'Content-Type': 'application/json',
-                  'x-upsert': 'true',
-                  'cache-control': '0',
-              },
-              method='POST',
-          )
-          urllib.request.urlopen(req_v)
           print(f"Sent update notification to {len(rows)} users.")
           EOF
