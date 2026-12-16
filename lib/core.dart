@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:shamsi_date/shamsi_date.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'web_utils_stub.dart'
+    if (dart.library.js_interop) 'web_utils_web.dart';
 
 const String supabaseUrl = 'https://kvkgyrifhqiukgjkojyx.supabase.co';
 const String supabaseAnonKey = 'sb_publishable_fClXOE3GkV3Gj8VeVTPMSQ_erzUihwc';
@@ -52,6 +54,11 @@ class AppSettings extends ChangeNotifier {
   bool soundEnabled = true;
   String sortBy = 'created';
 
+  // تنظیمات اختصاصی اعلان در نسخه وب
+  bool webNotifEnabled = true;
+  String webNotifVertical = 'top'; // 'top' | 'bottom'
+  String webNotifHorizontal = 'left'; // 'left' | 'right'
+
   // فولدربندی و رنگ‌بندی شخصی (محلی روی دستگاه کاربر)
   List<String> personalFolders = [];
   Map<String, String> listToFolder = {};
@@ -91,6 +98,10 @@ class AppSettings extends ChangeNotifier {
     soundEnabled = p.getBool('cfg_sound') ?? true;
     sortBy = p.getString('cfg_sort_by') ?? 'created';
 
+    webNotifEnabled = p.getBool('cfg_web_notif_enabled') ?? true;
+    webNotifVertical = p.getString('cfg_web_notif_v') ?? 'top';
+    webNotifHorizontal = p.getString('cfg_web_notif_h') ?? 'left';
+
     personalFolders = p.getStringList('cfg_folders') ?? [];
     final folderMapStr = p.getString('cfg_list_folders');
     if (folderMapStr != null) {
@@ -105,6 +116,7 @@ class AppSettings extends ChangeNotifier {
         listColors = raw.map((k, v) => MapEntry(k, (v as num).toInt()));
       } catch (_) {}
     }
+    syncWebDocumentDirection(isRtl, lang);
     notifyListeners();
   }
 
@@ -125,6 +137,7 @@ class AppSettings extends ChangeNotifier {
   Future<void> setLang(String val) async {
     lang = val;
     isRtl = (val == 'fa');
+    syncWebDocumentDirection(isRtl, lang);
     notifyListeners();
     final p = await SharedPreferences.getInstance();
     await p.setString('cfg_lang', val);
@@ -133,6 +146,7 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> setRtl(bool val) async {
     isRtl = val;
+    syncWebDocumentDirection(isRtl, lang);
     notifyListeners();
     final p = await SharedPreferences.getInstance();
     await p.setBool('cfg_rtl', val);
@@ -150,6 +164,27 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
     final p = await SharedPreferences.getInstance();
     await p.setString('cfg_sort_by', val);
+  }
+
+  Future<void> setWebNotifEnabled(bool val) async {
+    webNotifEnabled = val;
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('cfg_web_notif_enabled', val);
+  }
+
+  Future<void> setWebNotifVertical(String val) async {
+    webNotifVertical = val;
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setString('cfg_web_notif_v', val);
+  }
+
+  Future<void> setWebNotifHorizontal(String val) async {
+    webNotifHorizontal = val;
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setString('cfg_web_notif_h', val);
   }
 
   Future<void> addPersonalFolder(String name) async {
