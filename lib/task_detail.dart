@@ -49,7 +49,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   final tagCtrl = TextEditingController();
   final ScrollController _chatScrollCtrl = ScrollController();
   final FocusNode _commentFocusNode = FocusNode();
-  int _mentionHighlightIndex = 0;
 
   bool uploadingFile = false;
   List<JsonRow> listMembers = [];
@@ -80,6 +79,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   StreamSubscription<List<JsonRow>>? _logsSub;
 
   String? _mentionQuery;
+  int _mentionHighlightIndex = 0;
   JsonRow? _replyingTo;
 
   String get currentUid => supabase.auth.currentUser!.id;
@@ -114,6 +114,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         listMembers = [];
         _replyingTo = null;
         _mentionQuery = null;
+        _mentionHighlightIndex = 0;
         _selectedSubtaskIds.clear();
         _lastSubtaskIndex = null;
         _visibleUnreadCommentIds.clear();
@@ -219,7 +220,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       if (!mounted) return;
       final prevLen = _comments.length;
 
-      // شناسایی پیام‌های خوانده‌نشده برای نمایش گوی سبز
       final newUnread = <String>[];
       for (final c in rows) {
         final cid = c['id'] as String;
@@ -347,7 +347,11 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
       text: replaced + afterCursor,
       selection: TextSelection.collapsed(offset: replaced.length),
     );
-    setState(() => _mentionQuery = null);
+    setState(() {
+      _mentionQuery = null;
+      _mentionHighlightIndex = 0;
+    });
+    _commentFocusNode.requestFocus();
   }
 
   List<JsonRow> _getMentionCandidates() {
@@ -417,7 +421,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     }
   }
 
-  // جابجایی سابتسک‌ها با درگ‌اند‌دراپ و ذخیره دائمی در دیتابیس
   Future<void> _reorderSubtasks(int oldIndex, int newIndex) async {
     if (newIndex > oldIndex) newIndex -= 1;
     if (oldIndex == newIndex) return;
@@ -436,7 +439,6 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     widget.onTaskChanged?.call();
   }
 
-  // انتخاب چندتایی سابتسک‌ها با Ctrl و Shift
   void _handleSubtaskTap(int index, String subId) {
     final isCtrl = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
@@ -487,10 +489,10 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     widget.onTaskChanged?.call();
   }
 
-  // نمایش جزئیات بازدیدکنندگان پیام (مثل تلگرام)
   void _showCommentReadDetails(JsonRow comment) {
-    final rawReadBy =
-        (comment['read_by'] is Map) ? Map<String, dynamic>.from(comment['read_by']) : {};
+    final rawReadBy = (comment['read_by'] is Map)
+        ? Map<String, dynamic>.from(comment['read_by'])
+        : <String, dynamic>{};
     final senderId = comment['user_id'] as String?;
     rawReadBy.remove(senderId);
 
@@ -1239,6 +1241,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     commentCtrl.clear();
     setState(() {
       _mentionQuery = null;
+      _mentionHighlightIndex = 0;
       _replyingTo = null;
     });
 
@@ -2733,7 +2736,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           ),
         ),
 
-        // پیشنهاد خودکار @منشن بالای کادر پیام
+        // پیشنهاد خودکار @منشن بالای کادر پیام (با پشتیبانی از فلش بالا/پایین و Enter)
         if (isEditable && mentionCandidates.isNotEmpty)
           Container(
             constraints: const BoxConstraints(maxHeight: 160),
@@ -2753,9 +2756,14 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                 final handle = uname.isNotEmpty
                     ? uname
                     : (fname.isNotEmpty ? fname : emailPrefix);
+                final isHighlighted = i ==
+                    _mentionHighlightIndex.clamp(
+                        0, mentionCandidates.length - 1);
                 return ListTile(
                   dense: true,
                   visualDensity: VisualDensity.compact,
+                  tileColor:
+                      isHighlighted ? cs.primaryContainer.withAlpha(150) : null,
                   leading: CircleAvatar(
                     radius: 12,
                     child: Text(
