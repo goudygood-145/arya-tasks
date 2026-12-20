@@ -1429,7 +1429,12 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
 
     final isDone = task['is_completed'] == true;
     final isEditable = widget.canEdit && !isDone;
-    final dueStr = formatAppDate(task['due_date'] as String?);
+    final rawDue = task['due_date'] as String?;
+    final dueDt = DateTime.tryParse(rawDue ?? '')?.toLocal();
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final isOverdue = !isDone && dueDt != null && dueDt.isBefore(todayStart);
+    final dueStr = formatAppDate(rawDue);
     final currentAssignee = task['assigned_to'] as String?;
     final currentPriority = (task['priority'] as String?) ?? 'normal';
     final currentRecurrence = (task['recurrence'] as String?) ?? 'none';
@@ -2298,20 +2303,33 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 10),
                             decoration: BoxDecoration(
-                              color: dueStr.isNotEmpty
-                                  ? cs.primaryContainer.withAlpha(90)
-                                  : cs.surfaceContainerHighest.withAlpha(120),
+                              color: isOverdue
+                                  ? Colors.red.withAlpha(28)
+                                  : (dueStr.isNotEmpty
+                                      ? cs.primaryContainer.withAlpha(90)
+                                      : cs.surfaceContainerHighest
+                                          .withAlpha(120)),
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: dueStr.isNotEmpty
-                                    ? cs.primary.withAlpha(140)
-                                    : cs.outlineVariant,
+                                color: isOverdue
+                                    ? Colors.red.shade600
+                                    : (dueStr.isNotEmpty
+                                        ? cs.primary.withAlpha(140)
+                                        : cs.outlineVariant),
+                                width: isOverdue ? 1.5 : 1.0,
                               ),
                             ),
                             child: Row(
                               children: [
-                                Icon(Icons.calendar_month_rounded,
-                                    size: 20, color: cs.primary),
+                                Icon(
+                                  isOverdue
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.calendar_month_rounded,
+                                  size: 20,
+                                  color: isOverdue
+                                      ? Colors.red.shade700
+                                      : cs.primary,
+                                ),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
@@ -2319,11 +2337,16 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        tr('تاریخ سررسید', 'Due Date'),
+                                        isOverdue
+                                            ? tr('تاریخ سررسید (تاریخ‌گذشته)',
+                                                'Due Date (Overdue)')
+                                            : tr('تاریخ سررسید', 'Due Date'),
                                         style: TextStyle(
                                           fontSize: 12.5,
                                           fontWeight: FontWeight.bold,
-                                          color: cs.onSurface,
+                                          color: isOverdue
+                                              ? Colors.red.shade700
+                                              : cs.onSurface,
                                         ),
                                       ),
                                       Text(
@@ -2333,10 +2356,13 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                             : dueStr,
                                         style: TextStyle(
                                           fontSize: 11.5,
-                                          color: dueStr.isNotEmpty
-                                              ? cs.primary
-                                              : cs.onSurfaceVariant,
-                                          fontWeight: dueStr.isNotEmpty
+                                          color: isOverdue
+                                              ? Colors.red.shade700
+                                              : (dueStr.isNotEmpty
+                                                  ? cs.primary
+                                                  : cs.onSurfaceVariant),
+                                          fontWeight: (isOverdue ||
+                                                  dueStr.isNotEmpty)
                                               ? FontWeight.w600
                                               : FontWeight.normal,
                                         ),
@@ -2347,7 +2373,13 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                 if (dueStr.isNotEmpty && isEditable)
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.clear, size: 17),
+                                    icon: Icon(
+                                      Icons.clear,
+                                      size: 17,
+                                      color: isOverdue
+                                          ? Colors.red.shade700
+                                          : null,
+                                    ),
                                     onPressed: () async {
                                       await supabase.from('tasks').update(
                                           {'due_date': null}).eq(
