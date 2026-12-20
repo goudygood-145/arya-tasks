@@ -50,20 +50,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _countAllOpen = 0;
   int _countStarred = 0;
   int _countToday = 0;
+  int _countOverdue = 0;
   int _countAssigned = 0;
 
-  // مدیریت اعلان‌ها (کارکرد ۱۰۰٪ حتی بدون WebSocket در وب)
+  // مدیریت اعلان‌ها (کارکرد حتی بدون WebSocket در وب)
   int _unreadNotifCount = 0;
   final Set<String> _handledNotifIds = {};
   bool _initialNotifsCaptured = false;
   Timer? _notifPollTimer;
   Timer? _webVersionTimer;
   bool _webUpdateDialogShown = false;
+  DateTime _lastCheckedDay = DateTime.now();
 
   String? selectedListId;
   String? quickAddTargetListId;
   String smartFilter = 'all';
   String? starredListFilterId;
+  String? overdueListFilterId;
+  bool overdueNewestFirst = true;
   String? selectedTaskId;
   String searchQuery = '';
   bool isSearching = false;
@@ -176,12 +180,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  // بررسی دوره‌ای اعلان‌ها از طریق HTTP (برای اطمینان ۱۰۰٪ در وب حتی اگر WebSocket قطع باشد)
+  // بررسی دوره‌ای اعلان‌ها و تغییر روز (برای بروزرسانی خودکار سررسید امروز و تاریخ‌گذشته‌ها)
   void _startNotificationPolling() {
     unawaited(_pollNotifications());
     _notifPollTimer?.cancel();
     _notifPollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       unawaited(_pollNotifications());
+      final now = DateTime.now();
+      if (now.day != _lastCheckedDay.day ||
+          now.month != _lastCheckedDay.month ||
+          now.year != _lastCheckedDay.year) {
+        _lastCheckedDay = now;
+        unawaited(_refreshTasks());
+      }
     });
     if (kIsWeb) {
       _webVersionTimer?.cancel();
@@ -216,7 +227,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
 
-      // بررسی اعلان‌های جدید از قدیمی‌تر به جدیدتر
       final newUnread = list
           .where((n) =>
               n['is_read'] != true &&
@@ -348,7 +358,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final entry = OverlayEntry(
       builder: (ctx) => Positioned(
-        top: isBottom ? null : (kIsWeb ? 16 : MediaQuery.of(ctx).padding.top + 12),
+        top: isBottom
+            ? null
+            : (kIsWeb ? 16 : MediaQuery.of(ctx).padding.top + 12),
         bottom: isBottom ? 18 : null,
         left: kIsWeb ? (isRight ? null : 16) : 14,
         right: kIsWeb ? (isRight ? 16 : null) : 14,
@@ -395,7 +407,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       final lastSeen = prefs.getInt('last_seen_app_build');
 
-      // نمایش پنجره «تغییرات این نسخه» فقط یک‌بار بعد از آپدیت (وب و موبایل)
       if (lastSeen != null &&
           _currentAppBuild > lastSeen &&
           _currentUpdateNotes.trim().isNotEmpty &&
@@ -609,7 +620,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshCounts() async {
     try {
-      final res = await supabase.rpc('get_task_counts');
+      final now = DateTime.now();
+      final todayStartUtc =
+          DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+      final tomorrowStartUtc = DateTime(now.year, now.month, now.day + 1)
+          .toUtc()
+          .toIso8601String();
+      final res = await supabase.rpc('get_task_counts', params: {
+        'p_today_start': todayStartUtc,
+        'p_tomorrow_start': tomorrowStartUtc,
+      });
       if (res is Map && mounted) {
         final byListRaw = res['by_list'] is Map ? (res['by_list'] as Map) : {};
         final map = <String, int>{};
@@ -621,6 +641,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _countAllOpen = (res['all'] as num?)?.toInt() ?? 0;
           _countStarred = (res['starred'] as num?)?.toInt() ?? 0;
           _countToday = (res['today'] as num?)?.toInt() ?? 0;
+          _countOverdue = (res['overdue'] as num?)?.toInt() ?? 0;
           _countAssigned = (res['assigned'] as num?)?.toInt() ?? 0;
         });
       }
@@ -668,7 +689,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             .isFilter('deleted_at', null)
             .eq('is_completed', false)
             .lt('due_date', todayStartUtc)
-            .order('due_date', ascending: true);
+            .order('due_date', ascending: false);
       } else if (smartFilter == 'planned') {
         data = await supabase
             .from('tasks')
@@ -850,6 +871,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selectedListId = listId;
       smartFilter = filter;
       starredListFilterId = null;
+      overdueListFilterId = null;
       selectedTaskId = null;
       currentListMembers = [];
       selectionMode = false;
@@ -2413,7 +2435,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (smartFilter == 'overdue') {
         final d = DateTime.tryParse((t['due_date'] as String?) ?? '')?.toLocal();
-        return t['is_completed'] != true && d != null && _isOverdue(d);
+        if (t['is_completed'] == true || d == null || !_isOverdue(d)) {
+          return false;
+        }
+        if (overdueListFilterId != null &&
+            t['list_id'] != overdueListFilterId) {
+          return false;
+        }
+        return true;
       }
       if (smartFilter == 'assigned') {
         if (t['assigned_to'] == currentUserId) return true;
@@ -2434,6 +2463,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final tags = ((t['tags'] as List?) ?? []).join(' ').toLowerCase();
         return title.contains(q) || notes.contains(q) || tags.contains(q);
       }).toList();
+    }
+
+    if (selectedListId == null && smartFilter == 'overdue') {
+      filtered.sort((a, b) {
+        final da = (a['due_date'] as String?) ?? '';
+        final db = (b['due_date'] as String?) ?? '';
+        return overdueNewestFirst ? db.compareTo(da) : da.compareTo(db);
+      });
+      return filtered;
     }
 
     int prioWeight(String? p) => p == 'urgent' ? 0 : (p == 'medium' ? 1 : 2);
