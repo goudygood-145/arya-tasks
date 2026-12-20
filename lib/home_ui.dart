@@ -224,6 +224,8 @@ extension _HomeScreenUI on _HomeScreenState {
               icon: Icons.event_busy_outlined,
               color: Colors.red,
               title: tr('تاریخ‌گذشته‌ها', 'Overdue'),
+              count: _countOverdue,
+              countColor: Colors.red.shade700,
               selected: selectedListId == null && smartFilter == 'overdue',
               onTap: () {
                 _selectList(null, filter: 'overdue');
@@ -486,6 +488,7 @@ extension _HomeScreenUI on _HomeScreenState {
     required bool selected,
     required VoidCallback onTap,
     int? count,
+    Color? countColor,
   }) {
     final cs = Theme.of(context).colorScheme;
     return Container(
@@ -508,7 +511,12 @@ extension _HomeScreenUI on _HomeScreenState {
         trailing: (count != null && count > 0)
             ? Text(
                 toPersianDigits(count.toString()),
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: countColor ?? cs.onSurfaceVariant,
+                  fontWeight:
+                      countColor != null ? FontWeight.bold : FontWeight.normal,
+                ),
               )
             : null,
         onTap: onTap,
@@ -669,7 +677,7 @@ extension _HomeScreenUI on _HomeScreenState {
                 Padding(
                   padding: const EdgeInsets.only(left: 6),
                   child: FilterChip(
-                    label: Text(tr('همه لیست‌ها', 'All Lists')),
+                    label: Text(tr('همه کارها', 'All Tasks')),
                     selected: starredListFilterId == null,
                     onSelected: (_) =>
                         _updateState(() => starredListFilterId = null),
@@ -684,6 +692,64 @@ extension _HomeScreenUI on _HomeScreenState {
                             () => starredListFilterId = l['id'] as String),
                       ),
                     )),
+              ],
+            ),
+          ),
+        if (selectedListId == null && smartFilter == 'overdue')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(tr('همه کارها', 'All Tasks')),
+                          selected: overdueListFilterId == null,
+                          onSelected: (_) =>
+                              _updateState(() => overdueListFilterId = null),
+                        ),
+                      ),
+                      ...lists.map((l) => Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: FilterChip(
+                              label: Text(l['title'] as String),
+                              selected: overdueListFilterId == l['id'],
+                              onSelected: (_) => _updateState(() =>
+                                  overdueListFilterId = l['id'] as String),
+                            ),
+                          )),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    ActionChip(
+                      avatar: Icon(
+                        overdueNewestFirst
+                            ? Icons.arrow_downward_rounded
+                            : Icons.arrow_upward_rounded,
+                        size: 16,
+                        color: cs.primary,
+                      ),
+                      label: Text(
+                        overdueNewestFirst
+                            ? tr('ترتیب: جدیدترین به قدیمی‌ترین',
+                                'Sort: Newest to Oldest')
+                            : tr('ترتیب: قدیمی‌ترین به جدیدترین',
+                                'Sort: Oldest to Newest'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      onPressed: () => _updateState(
+                          () => overdueNewestFirst = !overdueNewestFirst),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
