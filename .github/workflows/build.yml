@@ -217,6 +217,7 @@ jobs:
           flutter pub get
           flutter build apk --release \
             --target-platform android-arm64 \
+            --obfuscate --split-debug-info=build/debug-info \
             --build-number=${{ github.run_number }} \
             --dart-define=APP_BUILD_NUMBER=${{ github.run_number }} \
             --dart-define=APP_UPDATE_NOTES_B64="$NOTES_B64"
@@ -434,12 +435,12 @@ jobs:
 
           if android_pub:
               title = "نسخه جدید H.A. Tasks منتشر شد"
-              default_body = "برای دریافت آخرین تغییرات، در موبایل روی این اعلان بزنید و در وب کلیدهای Ctrl + F5 را بزنید."
+              default_body = "برای دریافت آخرین تغییرات، روی دکمه «به‌روزرسانی الان» بزنید."
           else:
               title = "بروزرسانی نسخه وب H.A. Tasks"
-              default_body = "تغییرات جدید نسخه وب اعمال شد. لطفاً کلیدهای Ctrl + F5 را بزنید."
+              default_body = "تغییرات جدید نسخه وب آماده است. برای اعمال، روی «به‌روزرسانی الان» بزنید."
 
-          body = f"{notes}\n{default_body}" if notes else default_body
+          body = notes if notes else default_body
 
           rows = [
               {"user_id": uid, "title": title, "body": body, "is_read": False}
