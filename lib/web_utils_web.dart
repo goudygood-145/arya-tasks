@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:js_interop';
 
 @JS('eval')
@@ -47,4 +48,32 @@ void reloadWebPage() {
           .toJS,
     );
   } catch (_) {}
+}
+
+Future<bool> exportCsvFile(String fileName, String csvContent) async {
+  try {
+    final b64 = base64Encode(utf8.encode('\uFEFF$csvContent'));
+    final safeName = fileName
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll("'", '');
+    _jsEval('''
+      (function(){
+        var bin = atob("$b64");
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var blob = new Blob([bytes], {type: "text/csv;charset=utf-8;"});
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "$safeName";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+      })();
+    '''.toJS);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
