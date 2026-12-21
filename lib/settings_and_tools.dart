@@ -1577,33 +1577,109 @@ Future<void> showBackupRestoreDialog(
 }
 
 // خروجی گزارش CSV از لیست برای اکسل و جلسات
+String _csvEscape(String value) {
+  final clean = value.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return '"${clean.replaceAll('"', '""')}"';
+}
+
+// خروجی اکسل استاندارد (UTF-8 BOM) با دانلود مستقیم فایل و پشتیبانی کامل از فارسی
 Future<void> exportTasksCsvToClipboard(
   BuildContext context,
   String listTitle,
   List<JsonRow> tasks,
   Map<String, JsonRow> profilesMap,
 ) async {
+  final taskIds = tasks.map((t) => t['id'] as String).toList();
+  final Map<String, List<JsonRow>> subsByTask = {};
+  try {
+    if (taskIds.isNotEmpty) {
+      final subRows = await supabase
+          .from('subtasks')
+          .select('task_id, title, is_completed')
+          .inFilter('task_id', taskIds)
+          .order('sort_order', ascending: true);
+      for (final s in (subRows as List)) {
+        final tid = s['task_id'] as String;
+        subsByTask.putIfAbsent(tid, () => []).add(JsonRow.from(s));
+      }
+    }
+  } catch (_) {}
+
   final sb = StringBuffer();
-  sb.writeln('Title,Status,Priority,DueDate,CreatedBy,Tags,Notes');
-  for (final t in tasks) {
-    final title = (t['title'] ?? '').toString().replaceAll(',', ' ');
-    final status = t['is_completed'] == true ? 'Done' : 'Open';
-    final prio = (t['priority'] ?? 'normal').toString();
-    final due = formatAppDate(t['due_date'] as String?);
-    final creator = (t['created_by_name'] ?? '').toString().replaceAll(',', ' ');
-    final tags = ((t['tags'] as List?) ?? []).join(' ');
-    final notes = (t['notes'] ?? '').toString().replaceAll('\n', ' ').replaceAll(',', ' ');
-    sb.writeln('"$title","$status","$prio","$due","$creator","$tags","$notes"');
+  sb.writeln([
+    tr('ردیف', 'No.'),
+    tr('عنوان کار', 'Title'),
+    tr('وضعیت', 'Status'),
+    tr('اولویت', 'Priority'),
+    tr('ستاره‌دار', 'Starred'),
+    tr('مسئول', 'Assignee'),
+    tr('تاریخ سررسید', 'Due Date'),
+    tr('پیشرفت زیروظایف', 'Subtasks Progress'),
+    tr('زیروظایف', 'Subtasks'),
+    tr('برچسب‌ها', 'Tags'),
+    tr('توضیحات و یادداشت', 'Notes'),
+    tr('ایجادکننده', 'Created By'),
+    tr('تاریخ ایجاد', 'Created At'),
+    tr('تاریخ انجام', 'Completed At'),
+  ].map(_csvEscape).join(','));
+
+  for (int i = 0; i < tasks.length; i++) {
+    final t = tasks[i];
+    final tid = t['id'] as String;
+    final isDone = t['is_completed'] == true;
+    final prioRaw = (t['priority'] ?? 'normal').toString();
+    final prioFa = prioRaw == 'urgent'
+        ? tr('فوری', 'Urgent')
+        : (prioRaw == 'medium' ? tr('متوسط', 'Medium') : tr('عادی', 'Normal'));
+    final assigneeId = t['assigned_to'] as String?;
+    final assigneeName = assigneeId != null
+        ? (profilesMap[assigneeId]?['full_name'] ??
+                profilesMap[assigneeId]?['email'] ??
+                '')
+            .toString()
+        : '';
+    final subs = subsByTask[tid] ?? [];
+    final doneSubs = subs.where((s) => s['is_completed'] == true).length;
+    final subProgress = subs.isEmpty
+        ? ''
+        : '${toPersianDigits(doneSubs.toString())} از ${toPersianDigits(subs.length.toString())}';
+    final subText = subs
+        .map((s) => '${s['is_completed'] == true ? '✓' : '○'} ${s['title']}')
+        .join(' | ');
+    final tags =
+        ((t['tags'] as List?) ?? []).map((e) => '#$e').join(' ');
+
+    sb.writeln([
+      toPersianDigits((i + 1).toString()),
+      (t['title'] ?? '').toString(),
+      isDone ? tr('انجام‌شده', 'Completed') : tr('باز', 'Open'),
+      prioFa,
+      t['is_starred'] == true ? tr('بله', 'Yes') : tr('خیر', 'No'),
+      assigneeName,
+      formatAppDate(t['due_date'] as String?),
+      subProgress,
+      subText,
+      tags,
+      (t['notes'] ?? '').toString(),
+      (t['created_by_name'] ?? '').toString(),
+      formatAppDate(t['created_at'] as String?, withTime: true),
+      isDone ? formatAppDate(t['completed_at'] as String?, withTime: true) : '',
+    ].map(_csvEscape).join(','));
   }
-  await Clipboard.setData(ClipboardData(text: sb.toString()));
+
+  final fileName = 'HA-Tasks-$listTitle.csv';
+  final saved = await exportCsvFile(fileName, sb.toString());
+  if (!saved) {
+    await Clipboard.setData(ClipboardData(text: sb.toString()));
+  }
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          tr(
-            'گزارش CSV لیست «$listTitle» در حافظه کپی شد؛ می‌توانید مستقیم در Excel یا Notepad ذخیره کنید.',
-            'CSV report copied to clipboard.',
-          ),
+          saved
+              ? tr('فایل اکسل «$fileName» با موفقیت آماده و دانلود شد.',
+                  'Excel CSV "$fileName" exported successfully.')
+              : tr('گزارش در حافظه کپی شد.', 'Report copied to clipboard.'),
         ),
       ),
     );
