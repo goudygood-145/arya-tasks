@@ -1640,7 +1640,7 @@ Future<void> exportTasksCsvToClipboard(
         : '';
     final subs = subsByTask[tid] ?? [];
     final doneSubs = subs.where((s) => s['is_completed'] == true).length;
-    final isFa = appSettings.language == 'fa';
+    final isFa = tr('fa', 'en') == 'fa';
     final rowNum = isFa ? toPersianDigits((i + 1).toString()) : '${i + 1}';
     final subProgress = subs.isEmpty
         ? ''
