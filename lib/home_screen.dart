@@ -91,6 +91,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   final quickAddCtrl = TextEditingController();
   final searchCtrl = TextEditingController();
+  bool isEditingListTitle = false;
+  final listTitleEditCtrl = TextEditingController();
   StreamSubscription? _sessionSub;
   RealtimeChannel? _realtimeChannel;
   OverlayEntry? _topNotifOverlay;
@@ -178,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     quickAddCtrl.dispose();
     searchCtrl.dispose();
+    listTitleEditCtrl.dispose();
     super.dispose();
   }
 
@@ -645,28 +648,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         },
       )
       ..onPostgresChanges(
-        event: PostgresChangeEvent.all,
+        event: PostgresChangeEvent.update,
         schema: 'public',
-        table: 'tasks',
-        callback: (_) => _refreshTasks(),
+        table: 'notifications',
+        callback: (payload) {
+          final rec = JsonRow.from(payload.newRecord);
+          if (rec['user_id'] == currentUserId) {
+            if (rec['is_read'] == true) {
+              _topNotifOverlay?.remove();
+              _topNotifOverlay = null;
+            }
+            unawaited(_pollNotifications());
+          }
+        },
       )
       ..onPostgresChanges(
-        event: PostgresChangeEvent.all,
+        event: PostgresChangeEvent.delete,
         schema: 'public',
-        table: 'subtasks',
-        callback: (_) => _loadVisibleTasks(silent: true),
-      )
-      ..onPostgresChanges(
-        event: PostgresChangeEvent.all,
-        schema: 'public',
-        table: 'lists',
-        callback: (_) => _loadInitialData(silent: true),
-      )
-      ..onPostgresChanges(
-        event: PostgresChangeEvent.all,
-        schema: 'public',
-        table: 'list_members',
-        callback: (_) => _loadInitialData(silent: true),
+        table: 'notifications',
+        callback: (_) => unawaited(_pollNotifications()),
       )
       ..subscribe();
   }
@@ -819,7 +819,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             .select()
             .isFilter('deleted_at', null)
             .order('created_at', ascending: false)
-            .limit(500);
+            .limit(250);
       }
 
       final taskRows = data.map((e) => JsonRow.from(e)).toList();
@@ -862,7 +862,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final prefs = await SharedPreferences.getInstance();
       final results = await Future.wait<dynamic>([
-        supabase.from('profiles').select(),
+        supabase
+            .from('profiles')
+            .select('id, full_name, email, username, is_active, is_super_admin'),
         supabase
             .from('list_members')
             .select('list_id, role')
@@ -952,6 +954,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _selectList(String? listId, {String filter = 'all'}) {
     setState(() {
+      isEditingListTitle = false;
       selectedListId = listId;
       smartFilter = filter;
       starredListFilterId = null;
@@ -1336,6 +1339,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
   }
+
+void _startInlineListRename(JsonRow list) {
+    final lid = list['id'] as String;
+    if (!_isOwnerOfList(lid)) return;
+    listTitleEditCtrl.text = (list['title'] ?? '').toString();
+    setState(() => isEditingListTitle = true);
+  }
+
+  void _cancelInlineListRename() {
+    setState(() => isEditingListTitle = false);
+  }
+
+  Future<void> _commitInlineListRename(JsonRow list) async {
+    final lid = list['id'] as String;
+    final newTitle = listTitleEditCtrl.text.trim();
+    setState(() => isEditingListTitle = false);
+    if (newTitle.isEmpty || newTitle == list['title']) return;
+    setState(() {
+      final idx = lists.indexWhere((l) => l['id'] == lid);
+      if (idx != -1) lists[idx]['title'] = newTitle;
+    });
+    try {
+      await supabase.from('lists').update({'title': newTitle}).eq('id', lid);
+      _showMsg(tr('نام لیست تغییر کرد.', 'List renamed.'));
+    } catch (e) {
+      await _loadInitialData(silent: true);
+      _showMsg('$e');
+    }
+  }
+
 
   Future<void> _renameListDialog(JsonRow list) async {
     final lid = list['id'] as String;
