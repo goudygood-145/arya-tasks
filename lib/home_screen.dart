@@ -9,6 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core.dart';
 import 'settings_and_tools.dart';
 import 'task_detail.dart';
+import 'tickets_screen.dart';
 import 'updater_stub.dart' if (dart.library.io) 'updater_android.dart';
 import 'fcm_stub.dart' if (dart.library.io) 'fcm_android.dart';
 import 'web_utils_stub.dart'
@@ -102,6 +103,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String get currentUserName =>
       (profilesMap[currentUserId]?['full_name'] as String?) ?? currentUserEmail;
   bool get isSuperAdmin => profilesMap[currentUserId]?['is_super_admin'] == true;
+  bool get isSupportAgent =>
+      profilesMap[currentUserId]?['is_support_agent'] == true;
+  bool get isTicketStaff => isSuperAdmin || isSupportAgent;
+  String get currentUserShortId =>
+      (profilesMap[currentUserId]?['short_id'] ?? '').toString();
   bool get isStorageLow =>
       (storageQuotaBytes - totalStorageUsedBytes) <= lowStorageThresholdBytes;
 
@@ -862,9 +868,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final prefs = await SharedPreferences.getInstance();
       final results = await Future.wait<dynamic>([
-        supabase
-            .from('profiles')
-            .select('id, full_name, email, username, is_active, is_super_admin'),
+        supabase.from('profiles').select(
+            'id, full_name, email, username, short_id, is_active, is_super_admin, is_support_agent'),
         supabase
             .from('list_members')
             .select('list_id, role')
@@ -1039,6 +1044,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ).then((_) => _refreshTasks());
     }
+  }
+
+  void _openTicketsScreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TicketsScreen(
+          isStaff: isTicketStaff,
+          currentUserName: currentUserName,
+          currentUserEmail: currentUserEmail,
+          currentUserShortId: currentUserShortId,
+        ),
+      ),
+    );
   }
 
   void _toggleTaskSelection(
