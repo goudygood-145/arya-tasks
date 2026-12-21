@@ -1640,9 +1640,13 @@ Future<void> exportTasksCsvToClipboard(
         : '';
     final subs = subsByTask[tid] ?? [];
     final doneSubs = subs.where((s) => s['is_completed'] == true).length;
+    final isFa = appSettings.language == 'fa';
+    final rowNum = isFa ? toPersianDigits((i + 1).toString()) : '${i + 1}';
     final subProgress = subs.isEmpty
         ? ''
-        : '${toPersianDigits(doneSubs.toString())} از ${toPersianDigits(subs.length.toString())}';
+        : (isFa
+            ? '${toPersianDigits(doneSubs.toString())} از ${toPersianDigits(subs.length.toString())}'
+            : '$doneSubs of ${subs.length}');
     final subText = subs
         .map((s) => '${s['is_completed'] == true ? '✓' : '○'} ${s['title']}')
         .join(' | ');
@@ -1650,7 +1654,7 @@ Future<void> exportTasksCsvToClipboard(
         ((t['tags'] as List?) ?? []).map((e) => '#$e').join(' ');
 
     sb.writeln([
-      toPersianDigits((i + 1).toString()),
+      rowNum,
       (t['title'] ?? '').toString(),
       isDone ? tr('انجام‌شده', 'Completed') : tr('باز', 'Open'),
       prioFa,
