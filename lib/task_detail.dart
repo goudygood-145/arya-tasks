@@ -66,6 +66,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
   // انتخاب چندتایی سابتسک‌ها (پشتیبانی از Ctrl و Shift)
   final Set<String> _selectedSubtaskIds = {};
   int? _lastSubtaskIndex;
+  final Set<String> _deletingSubtaskIds = {};
+  String? _editingSubtaskId;
+  final TextEditingController _inlineSubtaskCtrl = TextEditingController();
 
   // مدیریت پیام‌های خوانده‌نشده (گوی سبز)
   final Set<String> _visibleUnreadCommentIds = {};
@@ -117,6 +120,8 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         _mentionHighlightIndex = 0;
         _selectedSubtaskIds.clear();
         _lastSubtaskIndex = null;
+        _deletingSubtaskIds.clear();
+        _editingSubtaskId = null;
         _visibleUnreadCommentIds.clear();
         _initialUnreadCaptured = false;
       });
@@ -191,6 +196,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
         .listen((rows) {
       if (!mounted) return;
       final sorted = List<JsonRow>.from(rows)
+        ..removeWhere((x) => _deletingSubtaskIds.contains(x['id']))
         ..sort((a, b) {
           final oa = (a['sort_order'] as num?)?.toInt() ?? 0;
           final ob = (b['sort_order'] as num?)?.toInt() ?? 0;
@@ -271,6 +277,7 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     tagCtrl.dispose();
     _chatScrollCtrl.dispose();
     _commentFocusNode.dispose();
+    _inlineSubtaskCtrl.dispose();
     super.dispose();
   }
 
@@ -1136,6 +1143,66 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
     widget.onTaskChanged?.call();
   }
 
+  Future<void> _deleteSubtaskInstant(JsonRow task, JsonRow sub) async {
+    final sid = sub['id'] as String;
+    if (_deletingSubtaskIds.contains(sid)) return;
+    final subTitle = (sub['title'] ?? '').toString();
+
+    setState(() {
+      _deletingSubtaskIds.add(sid);
+      _subtasks.removeWhere((x) => x['id'] == sid);
+      _selectedSubtaskIds.remove(sid);
+      if (_editingSubtaskId == sid) _editingSubtaskId = null;
+    });
+
+    try {
+      await supabase.from('subtasks').delete().eq('id', sid);
+      await logActivity(
+          widget.taskId, currentUserName, 'زیروظیفه «$subTitle» را حذف کرد');
+      await _notifyListMembers(
+        task,
+        title:
+            '$currentUserName ${tr('زیروظیفه‌ای را حذف کرد', 'deleted a subtask')}',
+        body: '${task['title']} ← $subTitle',
+      );
+      widget.onTaskChanged?.call();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _deletingSubtaskIds.remove(sid));
+        _showMsg('$e');
+      }
+    }
+  }
+
+  void _startInlineSubtaskEdit(JsonRow sub) {
+    _inlineSubtaskCtrl.text = (sub['title'] ?? '').toString();
+    setState(() => _editingSubtaskId = sub['id'] as String);
+  }
+
+  Future<void> _commitInlineSubtaskEdit(JsonRow sub) async {
+    final sid = sub['id'] as String;
+    final oldTitle = (sub['title'] ?? '').toString();
+    final newTitle = _inlineSubtaskCtrl.text.trim();
+    setState(() => _editingSubtaskId = null);
+    if (newTitle.isEmpty || newTitle == oldTitle) return;
+
+    setState(() {
+      final idx = _subtasks.indexWhere((x) => x['id'] == sid);
+      if (idx != -1) _subtasks[idx]['title'] = newTitle;
+    });
+
+    try {
+      await supabase
+          .from('subtasks')
+          .update({'title': newTitle}).eq('id', sid);
+      await logActivity(widget.taskId, currentUserName,
+          'زیروظیفه «$oldTitle» را به «$newTitle» ویرایش کرد');
+      widget.onTaskChanged?.call();
+    } catch (e) {
+      _showMsg('$e');
+    }
+  }
+  
   Future<void> _editSubtaskDialog(JsonRow task, JsonRow sub) async {
     final editCtrl =
         TextEditingController(text: (sub['title'] ?? '').toString());
@@ -1748,7 +1815,21 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                               borderRadius: BorderRadius.circular(8),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(8),
-                                onTap: () => _handleSubtaskTap(i, sid),
+                                onTap: () {
+                                  final isCtrl = HardwareKeyboard
+                                          .instance.isControlPressed ||
+                                      HardwareKeyboard.instance.isMetaPressed;
+                                  final isShift =
+                                      HardwareKeyboard.instance.isShiftPressed;
+                                  if (isCtrl ||
+                                      isShift ||
+                                      _selectedSubtaskIds.isNotEmpty) {
+                                    _handleSubtaskTap(i, sid);
+                                  } else if (isEditable &&
+                                      _editingSubtaskId != sid) {
+                                    _startInlineSubtaskEdit(s);
+                                  }
+                                },
                                 child: ListTile(
                                   dense: true,
                                   contentPadding: EdgeInsets.zero,
@@ -1816,15 +1897,57 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                       ),
                                     ],
                                   ),
-                                  title: Text(
-                                    s['title'] as String,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      decoration: done
-                                          ? TextDecoration.lineThrough
-                                          : null,
-                                    ),
-                                  ),
+                                  title: (_editingSubtaskId == sid && isEditable)
+                                      ? Row(
+                                          children: [
+                                            Expanded(
+                                              child: TextField(
+                                                controller: _inlineSubtaskCtrl,
+                                                autofocus: true,
+                                                style: const TextStyle(
+                                                    fontSize: 12.5),
+                                                decoration:
+                                                    const InputDecoration(
+                                                  isDense: true,
+                                                  contentPadding:
+                                                      EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 6),
+                                                  border: OutlineInputBorder(),
+                                                ),
+                                                onSubmitted: (_) =>
+                                                    _commitInlineSubtaskEdit(s),
+                                              ),
+                                            ),
+                                            IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(
+                                                  Icons.check_rounded,
+                                                  size: 17,
+                                                  color: Color(0xFF16A34A)),
+                                              onPressed: () =>
+                                                  _commitInlineSubtaskEdit(s),
+                                            ),
+                                            IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              icon: const Icon(Icons.close,
+                                                  size: 16),
+                                              onPressed: () => setState(() =>
+                                                  _editingSubtaskId = null),
+                                            ),
+                                          ],
+                                        )
+                                      : Text(
+                                          s['title'] as String,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            decoration: done
+                                                ? TextDecoration.lineThrough
+                                                : null,
+                                          ),
+                                        ),
                                   subtitle: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
@@ -1868,24 +1991,9 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
                                                   VisualDensity.compact,
                                               icon: const Icon(Icons.close,
                                                   size: 16, color: Colors.red),
-                                              onPressed: () async {
-                                                await supabase
-                                                    .from('subtasks')
-                                                    .delete()
-                                                    .eq('id', sid);
-                                                await logActivity(
-                                                    widget.taskId,
-                                                    currentUserName,
-                                                    'زیروظیفه «${s['title']}» را حذف کرد');
-                                                await _notifyListMembers(
-                                                  task,
-                                                  title:
-                                                      '$currentUserName ${tr('زیروظیفه‌ای را حذف کرد', 'deleted a subtask')}',
-                                                  body:
-                                                      '${task['title']} ← ${s['title']}',
-                                                );
-                                                widget.onTaskChanged?.call();
-                                              },
+                                              onPressed: () =>
+                                                  _deleteSubtaskInstant(
+                                                      task, s),
                                             ),
                                           ],
                                         ),
