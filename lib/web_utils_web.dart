@@ -39,3 +39,12 @@ void showWebBrowserNotification(String title, String body) {
     );
   } catch (_) {}
 }
+
+void reloadWebPage() {
+  try {
+    _jsEval(
+      'if (typeof caches !== "undefined") { caches.keys().then(function(names){ return Promise.all(names.map(function(n){ return caches.delete(n); })); }).finally(function(){ window.location.reload(); }); } else { window.location.reload(); }'
+          .toJS,
+    );
+  } catch (_) {}
+}
