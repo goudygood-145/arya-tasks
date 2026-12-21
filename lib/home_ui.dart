@@ -576,18 +576,66 @@ extension _HomeScreenUI on _HomeScreenState {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    _getHeaderTitle(),
-                    style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: (isEditingListTitle && currentListObj != null)
+                      ? Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: listTitleEditCtrl,
+                                autofocus: true,
+                                style: const TextStyle(
+                                    fontSize: 16, fontWeight: FontWeight.bold),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 8),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onSubmitted: (_) =>
+                                    _commitInlineListRename(currentListObj),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: tr('ذخیره', 'Save'),
+                              icon: const Icon(Icons.check_rounded,
+                                  color: Color(0xFF16A34A)),
+                              onPressed: () =>
+                                  _commitInlineListRename(currentListObj),
+                            ),
+                            IconButton(
+                              tooltip: tr('انصراف', 'Cancel'),
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: _cancelInlineListRename,
+                            ),
+                          ],
+                        )
+                      : InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: (currentListObj != null &&
+                                  _isOwnerOfList(selectedListId!))
+                              ? () => _startInlineListRename(currentListObj)
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 4),
+                            child: Text(
+                              _getHeaderTitle(),
+                              style: const TextStyle(
+                                  fontSize: 17, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
                 ),
-                if (currentListObj != null && _isOwnerOfList(selectedListId!))
+                if (!isEditingListTitle &&
+                    currentListObj != null &&
+                    _isOwnerOfList(selectedListId!))
                   IconButton(
                     tooltip: tr('تغییر نام لیست', 'Rename list'),
                     icon: const Icon(Icons.drive_file_rename_outline, size: 20),
-                    onPressed: () => _renameListDialog(currentListObj),
+                    onPressed: () => _startInlineListRename(currentListObj),
                   ),
                 if (selectedListId != null)
                   TextButton.icon(
@@ -1475,12 +1523,66 @@ extension _HomeScreenUI on _HomeScreenState {
                             ),
                           ],
                         )
-                      : Text(
-                          _getHeaderTitle(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 16),
-                        ),
+                      : (isEditingListTitle && currentListObj != null)
+                          ? Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: listTitleEditCtrl,
+                                    autofocus: true,
+                                    style: TextStyle(
+                                        color: cs.onPrimary, fontSize: 15),
+                                    cursorColor: cs.onPrimary,
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 6),
+                                      enabledBorder: UnderlineInputBorder(
+                                        borderSide:
+                                            BorderSide(color: cs.onPrimary),
+                                      ),
+                                      focusedBorder: UnderlineInputBorder(
+                                        borderSide: BorderSide(
+                                            color: cs.onPrimary, width: 2),
+                                      ),
+                                    ),
+                                    onSubmitted: (_) =>
+                                        _commitInlineListRename(currentListObj),
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.check_rounded,
+                                      color: cs.onPrimary, size: 20),
+                                  onPressed: () =>
+                                      _commitInlineListRename(currentListObj),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.close_rounded,
+                                      color: cs.onPrimary, size: 20),
+                                  onPressed: _cancelInlineListRename,
+                                ),
+                              ],
+                            )
+                          : InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: (currentListObj != null &&
+                                      _isOwnerOfList(selectedListId!))
+                                  ? () => _startInlineListRename(currentListObj)
+                                  : null,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    vertical: 4, horizontal: 2),
+                                child: Text(
+                                  _getHeaderTitle(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 16),
+                                ),
+                              ),
+                            ),
               actions: [
                 if (isSearching)
                   IconButton(
