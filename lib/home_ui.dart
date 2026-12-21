@@ -170,9 +170,7 @@ extension _HomeScreenUI on _HomeScreenState {
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            myUsername.isNotEmpty
-                                ? '@$myUsername'
-                                : currentUserEmail,
+                            '${myUsername.isNotEmpty ? '@$myUsername' : currentUserEmail}${currentUserShortId.isNotEmpty ? ' • ID: $currentUserShortId' : ''}',
                             style: TextStyle(
                                 fontSize: 11, color: cs.onSurfaceVariant),
                             overflow: TextOverflow.ellipsis,
@@ -251,6 +249,18 @@ extension _HomeScreenUI on _HomeScreenState {
               onTap: () {
                 _selectList(null, filter: 'planned');
                 if (closeDrawerOnTap) Navigator.pop(context);
+              },
+            ),
+            _smartTile(
+              icon: Icons.support_agent_rounded,
+              color: const Color(0xFF16A34A),
+              title: isTicketStaff
+                  ? tr('مدیریت تیکت‌ها', 'Support Panel')
+                  : tr('پشتیبانی و تیکت‌ها', 'Support & Tickets'),
+              selected: false,
+              onTap: () {
+                if (closeDrawerOnTap) Navigator.pop(context);
+                _openTicketsScreen();
               },
             ),
             const Divider(height: 12),
