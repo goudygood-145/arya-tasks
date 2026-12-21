@@ -59,7 +59,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _initialNotifsCaptured = false;
   Timer? _notifPollTimer;
   Timer? _webVersionTimer;
-  bool _webUpdateDialogShown = false;
+  bool _webUpdateDialogOpen = false;
+  bool _webUpdateDismissedThisSession = false;
   DateTime _lastCheckedDay = DateTime.now();
 
   String? selectedListId;
@@ -382,8 +383,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  Future<bool> _isWebUpdateSnoozed() async {
+    if (_webUpdateDismissedThisSession || _webUpdateDialogOpen) return true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final snoozeUntil = prefs.getInt('web_update_snooze_until') ?? 0;
+      if (DateTime.now().millisecondsSinceEpoch < snoozeUntil) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> _checkRemoteWebVersion() async {
-    if (!kIsWeb || _currentAppBuild <= 0 || _webUpdateDialogShown) return;
+    if (!kIsWeb || _currentAppBuild <= 0) return;
+    if (await _isWebUpdateSnoozed()) return;
     try {
       final bytes = await supabase.storage
           .from('app-releases')
@@ -392,9 +406,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final remoteBuild = (info['build'] as num?)?.toInt() ?? 0;
       final remoteNotes = (info['notes'] ?? '').toString().trim();
       if (remoteBuild > _currentAppBuild && mounted) {
-        _webUpdateDialogShown = true;
-        _showWebUpdateDialog(
-          tr('نسخه جدید H.A. Tasks منتشر شد', 'New H.A. Tasks Update Available'),
+        await _showWebUpdateDialog(
+          tr('نسخه جدید H.A. Tasks آماده است', 'New H.A. Tasks Update Ready'),
           remoteNotes,
         );
       }
@@ -411,6 +424,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _currentAppBuild > lastSeen &&
           _currentUpdateNotes.trim().isNotEmpty &&
           mounted) {
+        await prefs.remove('web_update_snooze_until');
         await showDialog(
           context: context,
           useRootNavigator: true,
@@ -450,35 +464,103 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  void _showWebUpdateDialog(String title, String body) {
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      useRootNavigator: true,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            const Icon(Icons.system_update_alt_rounded,
-                color: Color(0xFF16A34A)),
-            const SizedBox(width: 8),
-            Expanded(child: Text(title)),
+  Future<void> _showWebUpdateDialog(String title, String notes) async {
+    if (!mounted || _webUpdateDialogOpen) return;
+    _webUpdateDialogOpen = true;
+    try {
+      await showDialog(
+        context: context,
+        useRootNavigator: true,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.system_update_alt_rounded,
+                  color: Color(0xFF16A34A)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 15.5),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 340),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr(
+                      'نسخه جدید با بهبودها و امکانات تازه آماده است. می‌توانید همین الان به‌روزرسانی کنید یا بعداً انجام دهید.',
+                      'A new version with improvements is ready. You can update now or later.',
+                    ),
+                    style: const TextStyle(fontSize: 12.5, height: 1.55),
+                  ),
+                  if (notes.trim().isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      tr('تغییرات این نسخه:', 'What\'s new:'),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest
+                            .withAlpha(140),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        notes.trim(),
+                        style: const TextStyle(fontSize: 12.5, height: 1.6),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                _webUpdateDismissedThisSession = true;
+                try {
+                  final prefs = await SharedPreferences.getInstance();
+                  final snoozeUntil = DateTime.now()
+                      .add(const Duration(hours: 4))
+                      .millisecondsSinceEpoch;
+                  await prefs.setInt('web_update_snooze_until', snoozeUntil);
+                } catch (_) {}
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: Text(tr('بعداً', 'Later')),
+            ),
+            FilledButton.icon(
+              onPressed: () async {
+                try {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.remove('web_update_snooze_until');
+                } catch (_) {}
+                if (ctx.mounted) Navigator.pop(ctx);
+                reloadWebPage();
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(tr('به‌روزرسانی الان', 'Update Now')),
+            ),
           ],
         ),
-        content: SingleChildScrollView(
-          child: Text(
-            '${body.isNotEmpty ? '$body\n\n' : ''}${tr('برای اعمال تغییرات جدید، کلیدهای Ctrl + F5 را بزنید (یا صفحه مرورگر را رفرش کنید).', 'Press Ctrl + F5 (or refresh the page) to apply the new update.')}',
-            style: const TextStyle(fontSize: 13.5, height: 1.6),
-          ),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(tr('متوجه شدم', 'OK')),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _webUpdateDialogOpen = false;
+    }
   }
 
   Future<void> _onIncomingNotification(JsonRow notif) async {
@@ -513,9 +595,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       unawaited(_pollNotifications());
       if (!mounted) return;
       if (kIsWeb) {
-        if (!_webUpdateDialogShown) {
-          _webUpdateDialogShown = true;
-          _showWebUpdateDialog(title, body);
+        if (!await _isWebUpdateSnoozed()) {
+          await _showWebUpdateDialog(
+            tr('نسخه جدید H.A. Tasks آماده است', 'New H.A. Tasks Update Ready'),
+            body,
+          );
         }
       } else {
         await checkForAndroidUpdate(context);
