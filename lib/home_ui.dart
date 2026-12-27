@@ -1241,6 +1241,14 @@ extension _HomeScreenUI on _HomeScreenState {
                             }).eq('id', taskId);
                             await logActivity(taskId, currentUserName,
                                 'کار را تیک زد (انجام شد)');
+                            if (mounted) {
+                              await promptCleanupTaskAttachmentsOnComplete(
+                                context,
+                                taskId: taskId,
+                                actorName: currentUserName,
+                                onStorageChanged: _refreshStorage,
+                              );
+                            }
                           }
                           await _refreshTasks();
                         }
