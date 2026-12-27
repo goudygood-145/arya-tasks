@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core.dart';
 import 'home_screen.dart';
+import 'env_config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -14,8 +15,10 @@ Future<void> main() async {
   }
   await appSettings.load();
   await Supabase.initialize(
-    url: supabaseUrl,
-    anonKey: supabaseAnonKey,
+    url: EnvConfig.supabaseUrl,
+    anonKey: EnvConfig.supabaseAnonKey.isNotEmpty
+        ? EnvConfig.supabaseAnonKey
+        : 'کلید_فعلی_سوپابیس_خودتان_را_اینجا_نگه_دارید',
   );
   runApp(const AryaTasksApp());
 }
