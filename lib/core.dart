@@ -597,3 +597,101 @@ Future<DateTime?> pickAppDate(
     ),
   );
 }
+
+// پرسش از کاربر برای پاک کردن یا نگه داشتن فایل‌های ضمیمه هنگام تیک زدن کار + ثبت در سابقه مدیر
+Future<void> promptCleanupTaskAttachmentsOnComplete(
+  BuildContext context, {
+  required String taskId,
+  required String actorName,
+  Future<void> Function()? onStorageChanged,
+}) async {
+  try {
+    final rows = await supabase
+        .from('task_attachments')
+        .select('id, file_name, file_path, file_size')
+        .eq('task_id', taskId);
+    final items = List<JsonRow>.from(rows);
+    if (items.isEmpty || !context.mounted) return;
+
+    final totalSize = items.fold<int>(
+      0,
+      (sum, f) => sum + ((f['file_size'] as num?)?.toInt() ?? 0),
+    );
+    final isFa = tr('fa', 'en') == 'fa';
+    final countStr =
+        isFa ? toPersianDigits(items.length.toString()) : '${items.length}';
+    final sizeStr = formatBytes(totalSize);
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.cleaning_services_outlined, color: Colors.orange),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                tr('فایل‌های ضمیمه این کار پاک شوند؟', 'Delete Task Files?'),
+                style: const TextStyle(fontSize: 15),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          tr(
+            'در این کار $countStr فایل ضمیمه (مجموعاً $sizeStr) وجود دارد.\nآیا می‌خواهید برای آزاد شدن فضا، این فایل‌ها پاک شوند یا همچنان روی این کار باقی بمانند؟',
+            'This task has $countStr attached file(s) ($sizeStr total).\nDo you want to delete them to free up space, or keep them attached?',
+          ),
+          style: const TextStyle(fontSize: 13, height: 1.55),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr('خیر، باقی بمانند', 'No, Keep Files')),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_outline, size: 18),
+            label: Text(tr('بله، پاک شوند', 'Yes, Delete')),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldDelete == true) {
+      final paths = items
+          .map((f) => f['file_path'] as String?)
+          .whereType<String>()
+          .toList();
+      final ids = items.map((f) => f['id'] as String).toList();
+      if (paths.isNotEmpty) {
+        await supabase.storage.from('task-files').remove(paths);
+      }
+      await supabase.from('task_attachments').delete().inFilter('id', ids);
+      await logActivity(
+        taskId,
+        actorName,
+        'پس از تیک زدن کار، $countStr فایل ضمیمه ($sizeStr) را پاک کرد',
+      );
+      await onStorageChanged?.call();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr(
+              '$countStr فایل ضمیمه ($sizeStr) با موفقیت پاک شد.',
+              'Deleted $countStr attached file(s) ($sizeStr).',
+            )),
+          ),
+        );
+      }
+    } else {
+      await logActivity(
+        taskId,
+        actorName,
+        'پس از تیک زدن کار، انتخاب کرد که $countStr فایل ضمیمه ($sizeStr) باقی بمانند',
+      );
+    }
+  } catch (_) {}
+}
