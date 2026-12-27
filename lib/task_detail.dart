@@ -841,6 +841,15 @@ class _TaskDetailPanelState extends State<TaskDetailPanel> {
           '$currentUserName ${tr('کار را انجام داد (تیک زد)', 'completed a task')}',
       body: (task['title'] ?? '').toString(),
     );
+    
+    if (mounted) {
+      await promptCleanupTaskAttachmentsOnComplete(
+        context,
+        taskId: widget.taskId,
+        actorName: currentUserName,
+        onStorageChanged: widget.onStorageChanged,
+      );
+    }
 
     final rec = (task['recurrence'] as String?) ?? 'none';
     if (rec != 'none') {
